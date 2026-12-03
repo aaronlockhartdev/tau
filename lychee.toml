@@ -1,0 +1,50 @@
+# lychee 0.24.2 — lychee.toml (the CLI's default config name; pass --config to be explicit)
+# Config keys verified against lychee.example.toml on master.
+# Keys used here: timeout, retry_wait_time, max_redirects, max_concurrency, host_concurrency,
+# Keys used here: timeout, retry_wait_time, max_redirects, max_concurrency, host_concurrency,
+# no_ignore, hidden, include_mail, exclude_path, exclude, include_fragments.
+
+# Two modes, both used by hooks and mise tasks:
+#   lychee --offline           relative links + file paths only, no network (per commit)
+#   lychee (online)            everything, on pre-push
+# --offline on the command line overrides `offline` here, so this file stays mode-agnostic.
+
+timeout = 20
+retry_wait_time = 3
+max_redirects = 5
+max_concurrency = 8
+host_concurrency = 4
+
+# Loop artifacts under .agents/work/ link to acceptance-test files and requirement
+# anchors — the paths this tool exists to keep honest, so they must be crawled, not
+# skipped. Two keys are needed and neither implies the other (verified on 0.24.2):
+#   no_ignore = true   also crawl gitignored paths
+#   hidden    = true   also crawl dot-directories; without it a whole-repo scan of a
+#                      dotfile project finds ZERO files and reports a clean 0 errors.
+no_ignore = true
+hidden = true
+include_mail = false
+# Rewritten/generated paths that are not expected to resolve.
+exclude_path = [
+  '(^|/)\.git/',
+  '(^|/)node_modules/',
+  '(^|/)dist/',
+  '(^|/)build/',
+  '(^|/)target/',
+]
+
+# Rate-limited or bot-blocked hosts that produce noise rather than signal. GitHub URLs
+# are checked; API endpoints and badges are not.
+exclude = [
+  '^https://github\.com/.*/(compare|commit|pull)/.*\.patch$',
+  '^https://img\.shields\.io/',
+  '^https://api\.github\.com/',
+  '^mailto:',
+]
+
+# Requirement links are the loop's spine: a spec line pointing at `test/x.ts#R1` must
+# resolve to an actual anchor. Fragment checking is OFF by default, which silently passes
+# `#NOPE` — verified. With it on, anchors must match GitHub's slug of the heading
+# (`## R1 expires` -> `#r1-expires`) or an explicit `<a id="R1">`, so specs use short
+# headings or explicit anchors.
+include_fragments = "full"

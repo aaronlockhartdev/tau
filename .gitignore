@@ -1,0 +1,20 @@
+# Agent work artifacts (specs, reviews, mappings) are tracked ON PURPOSE, under
+# .agents/work/<issue>-<slug>/, and pruned in the last commit before the PR. That
+# keeps them out of `main` while making them survive every cleanup a human reflexes
+# into: verified that tracked files live through `git clean -fdx` and through
+# `git worktree remove` without --force. Ignoring them instead meant the worktree
+# held the only copy, so either command destroyed a spec with no warning.
+
+# Local secrets and machine-specific overrides.
+.env
+.env.*
+!.env.example
+
+# Tool caches.
+.rumdl_cache/
+.lycheecache/
+.diagnostics/
+node_modules/
+dist/
+build/
+target/

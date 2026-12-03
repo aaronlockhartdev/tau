@@ -1,0 +1,231 @@
+# Toolchain and task definitions.
+# mise.toml is preferred over .mise.toml (mise-en-place); .mise.toml still works but
+# overrides this file if both exist.
+
+min_version = "2026.11.15"
+
+[tools]
+# Latest stable as of writing. betterleaks 2.x is pre-release only (v2.0.0-rc.16) and
+# carries config/CLI breaking changes, so the scanner stays on the latest stable 1.x.
+# gh stays unversioned on purpose: pinning mise's gh to an old release left a dead shim.
+node = "22"
+"github:j178/prek" = "0.6.0"
+"github:rvben/rumdl" = "0.3.10"
+"github:betterleaks/betterleaks" = "1.10.1"
+"github:conventionalcommit/commitlint" = "0.13.0"
+lychee = "0.24.2"
+gh = "latest"
+
+# Not pinned here: the acceptance-test runner belongs to the project's stack.
+# Add it when a stack is chosen so `mise run test` can exist.
+
+
+[tasks."hooks:install"]
+description = "Install prek shims (pre-commit, commit-msg, pre-push) and the prek config"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+prek install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push
+"""
+
+[tasks."hooks:run"]
+description = "Run every hook against all files, not just staged ones"
+run = "prek run --all-files"
+
+[tasks."hooks:update"]
+description = "Bump pinned hook revisions; review the diff, then run hooks:run"
+run = "prek update"
+
+[tasks."labels:apply"]
+description = "Create the repo labels the loop uses (--force makes it idempotent)"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+file=.github/labels.tsv
+while IFS=$'\t' read -r name color desc; do
+  case "$name" in ''|'#'*) continue ;; esac
+  gh label create "$name" --color "$color" --description "$desc" --force
+  echo "label: $name"
+done < "$file"
+"""
+
+[tasks."loop:worktree"]
+description = "Create the worktree an issue's loop runs in, then cd into it yourself"
+usage = 'arg "<issue>" help="GitHub issue number"'
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+issue="${usage_issue:?}"
+# A number that does not exist on GitHub gets caught before a worktree is made.
+gh issue view "$issue" --json number,title > /dev/null
+branch="issue-$issue"
+path="../$(basename "$PWD")-$issue"
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+  echo "branch $branch already exists"
+  git worktree list
+  exit 1
+fi
+git worktree add "$path" -b "$branch"
+echo
+echo "Next: cd \"$path\" && mise trust -y && mise run hooks:install"
+"""
+
+[tasks."loop:stage"]
+description = "Publish a stage artifact to the issue and advance its stage label"
+usage = '''
+arg "<issue>" help="GitHub issue number"
+arg "<stage>" help="Loop stage" {
+  choices "spec" "spec-review" "repro" "acceptance" "tests-review" "impl" "docs" "review" "pr"
+}
+'''
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+issue="${usage_issue:?}"
+stage="${usage_stage:?}"
+
+# Each stage proves itself with exactly one artifact file, and advances one label.
+# "-" means the stage produces code or docs rather than an artifact, so nothing is posted.
+case "$stage" in
+  spec)         artifact=spec.md            label=stage/spec ;;
+  spec-review)  artifact=spec-review.md     label=stage/spec-reviewed ;;
+  repro)        artifact=repro.md           label=stage/repro ;;
+  acceptance)   artifact=acceptance.md      label=stage/tests ;;
+  tests-review) artifact=tests-review.md    label=stage/tests-reviewed ;;
+  impl)         artifact=-                  label=stage/impl ;;
+  docs)         artifact=-                  label=stage/docs ;;
+  review)       artifact=review.md          label=stage/reviewed ;;
+  pr)           artifact=pr.md              label=stage/pr ;;
+esac
+
+work=$(echo .agents/work/${issue}-*)
+if [ ! -d "$work" ]; then
+  echo "no work directory matching .agents/work/${issue}-* — run this inside the issue's worktree"
+  exit 1
+fi
+
+if [ "$artifact" != "-" ]; then
+  file="$work/$artifact"
+  if [ ! -s "$file" ]; then
+    echo "missing or empty artifact: $file"
+    echo "the stage is not finished until its artifact exists"
+    exit 1
+  fi
+  # Links out of the artifact are checked before publishing: a dead requirement link
+  # posted to the issue is a defect a human then has to notice.
+  if ! lychee --offline --config lychee.toml "$file"; then
+    echo "fix the links above before advancing the stage"
+    exit 1
+  fi
+  # gh issue comment has no --title flag (verified on gh 2.106.0); the stage goes in the body.
+  { echo "## Loop stage: $stage"
+    echo
+    cat "$file"
+  } | gh issue comment "$issue" --body-file -
+  echo "posted $file to issue $issue"
+else
+  echo "stage $stage has no artifact; skipping comment"
+fi
+
+gh issue edit "$issue" --add-label "$label"
+echo "issue $issue -> $label"
+"""
+
+[tasks."loop:status"]
+description = "Print a GitHub issue's loop labels (also how a resumed session finds its stage)"
+usage = 'arg "<issue>" help="GitHub issue number"'
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+gh issue view "${usage_issue:?}" --json labels --jq '[.labels[].name | select(startswith("stage/"))] | sort | join(" ")'
+"""
+
+[tasks."loop:clean"]
+description = "Remove a merged issue's worktree and local branch"
+usage = 'arg "<issue>" help="GitHub issue number"'
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+issue="${usage_issue:?}"
+branch="issue-$issue"
+path="../$(basename "$PWD")-$issue"
+git worktree remove "$path"
+git worktree prune
+git branch -d "$branch"
+echo "removed $path and $branch"
+"""
+
+[tasks.doctor]
+description = "Check the repo is ready for the loop; run this first in a fresh clone"
+run = """
+#!/usr/bin/env bash
+set -uo pipefail
+fail=0
+ok()   { printf '  ok   %s\\n' "$1"; }
+bad()  { printf '  FAIL %s\\n' "$1"; fail=1; }
+warn() { printf '  warn %s\\n' "$1"; }
+
+common=$(git rev-parse --git-common-dir)
+
+
+for t in prek lychee rumdl betterleaks commitlint gh jq; do
+  command -v "$t" > /dev/null 2>&1 && ok "$t $($t --version 2>&1 | head -1)" \\
+    || bad "$t not on PATH (mise install)"
+done
+
+# prek writes one shim per hook type; a missing stage means that stage never runs.
+for h in pre-commit commit-msg pre-push; do
+  if [ -x "$common/hooks/$h" ] && grep -q prek "$common/hooks/$h"; then
+    ok "hook installed: $h"
+  else
+    bad "hook not installed: $h — run mise run hooks:install"
+  fi
+done
+
+# commitlint runs through prek's commit-msg shim. commitlint's own `commitlint init`
+# sets core.hooksPath, which would replace every prek shim at once.
+[ -z "$(git config core.hooksPath || true)" ] \\
+  && ok "core.hooksPath unset (prek owns the hooks dir)" \\
+  || bad "core.hooksPath is set to $(git config core.hooksPath) — prek shims are bypassed"
+
+gh auth status > /dev/null 2>&1 && ok "gh authenticated" \\
+  || bad "gh not authenticated — the loop cannot read or label issues"
+
+git remote get-url origin > /dev/null 2>&1 && ok "origin exists" \\
+  || bad "no origin remote — issues are the loop's durable record"
+
+# Global GPG signing makes every subagent commit hang or fail on a passphrase prompt.
+signing=$(git config --global commit.gpgsign || true)
+[ "$signing" = "true" ] \\
+  && warn "global commit.gpgsign=true; subagents cannot answer a passphrase prompt" \\
+  || ok "global commit signing not forced"
+
+for f in prek.toml lychee.toml .rumdl.toml .betterleaks.toml .commitlint.yaml .github/labels.tsv; do
+  [ -f "$f" ] && ok "config: $f" || bad "missing config: $f"
+done
+
+prek validate-config prek.toml > /dev/null 2>&1 && ok "prek.toml valid" || bad "prek.toml invalid"
+betterleaks config check .betterleaks.toml > /dev/null 2>&1 && ok ".betterleaks.toml valid" \\
+  || bad ".betterleaks.toml invalid"
+commitlint config check .commitlint.yaml > /dev/null 2>&1 && ok ".commitlint.yaml valid" || bad ".commitlint.yaml invalid"
+
+echo
+[ "$fail" = 0 ] && echo "ready" || echo "not ready"
+exit "$fail"
+"""
+
+[tasks."lint:md"]
+description = "Lint Markdown"
+run = "rumdl check ."
+
+[tasks."lint:md:fix"]
+description = "Format Markdown"
+run = "rumdl fmt ."
+
+[tasks."lint:links"]
+description = "Check relative links only (no network)"
+run = "lychee --offline --config lychee.toml ."
+
+[tasks."lint:links:online"]
+description = "Check every link including external URLs"
+run = "lychee --config lychee.toml ."

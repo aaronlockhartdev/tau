@@ -1,0 +1,117 @@
+# commitlint (Go implementation, github:conventionalcommit/commitlint) — .commitlint.yaml
+#
+# Gotchas verified on 0.13.0, all of which fail closed (every commit is rejected):
+#   - Configs do NOT merge with defaults. Every rule under `rules:` needs a matching
+#     `settings:` entry, or linting dies with "rule settings not found".
+#   - Presence rules (`type-empty`, `description-empty`, `body-leading-blank`,
+#     `breaking-change-exclamation-mark`, `body-empty`) take no argument. Listing one
+#     makes it a REQUIREMENT: `scope-empty` here would force every commit to have a
+#     scope, which is why it is absent.
+#   - Rule names are exact; `subject-empty` and `header-must-not-end-in-full-stop` do not
+#     exist (the real names are `description-empty` and `header-full-stop`).
+#   - `footer-type-enum` matches `values` as a PREFIX, not a regex: `values: ["#"]`
+#     accepts `Refs: #12` and `Refs: #99` but rejects `Refs: 12`. `values` must be
+#     non-empty. Other footer tokens (`Signed-off-by`, `Co-authored-by`) stay allowed.
+#   - The built-in ignore patterns are anchored literally, so git's native `revert x`
+#     and `fixup! x` are skipped while conventional `revert: x` is linted as an ordinary
+#     type. Verified: `revert: x` with no body fails `body-empty`.
+#   - A footer is not a body. A `spec` commit needs prose AND the `Refs:` footer;
+#     `Refs: #12` alone fails `body-empty`.
+#
+# Validate: commitlint config check .commitlint.yaml
+# Runs as prek's commit-msg hook. Do NOT run `commitlint init` — it sets core.hooksPath,
+# which replaces every prek shim at once.
+
+min-version: v0.13.0
+formatter: default
+
+rules:
+- header-min-length
+- header-max-length
+- header-full-stop
+- header-trim
+- body-max-line-length
+- body-leading-blank
+- type-enum
+- type-empty
+- description-empty
+- breaking-change-exclamation-mark
+- body-empty
+- scope-case
+- scope-max-length
+- footer-leading-blank
+- footer-type-enum
+
+severity:
+  default: error
+  rules: {}
+
+settings:
+  header-min-length:
+    argument: 10
+    flags: {}
+  header-max-length:
+    argument: 72
+    flags: {}
+  header-full-stop:
+    argument: "."
+    flags: {}
+  header-trim:
+    argument: ""
+    flags: {}
+  body-max-line-length:
+    argument: 100
+    flags: {}
+  body-leading-blank:
+    argument: ""
+    flags: {}
+  type-enum:
+    argument:
+    - feat
+    - fix
+    - docs
+    - style
+    - refactor
+    - perf
+    - test
+    - build
+    - ci
+    - chore
+    - revert
+    # `spec` is a loop type, not decoration: it marks a commit that only writes a
+    # requirement spec, which is the one kind of commit a reviewer should be able to
+    # skip when reading an implementation PR.
+    - spec
+    flags: {}
+  type-empty:
+    argument: ""
+    flags: {}
+  description-empty:
+    argument: ""
+    flags: {}
+  breaking-change-exclamation-mark:
+    argument: ""
+    flags: {}
+  body-empty:
+    argument: ""
+    flags: {}
+  scope-case:
+    argument: kebab-case
+    flags: {}
+  scope-max-length:
+    argument: 24
+    flags: {}
+  footer-leading-blank:
+    argument: ""
+    flags: {}
+  footer-type-enum:
+    argument:
+    - token: Refs
+      types:
+      - spec
+      values:
+      - "#"
+    flags: {}
+
+disable-default-ignores: false
+ignores: []

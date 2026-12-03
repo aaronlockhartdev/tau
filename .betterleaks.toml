@@ -1,0 +1,29 @@
+# betterleaks 1.10.1 — .betterleaks.toml
+# Version note: 2.x exists only as pre-release (v2.0.0-rc.16) with breaking CLI/config
+# changes, so this stays on the latest stable 1.x. Docs: docs/config.md on the v1.x branch.
+#
+# IMPORTANT: betterleaks does NOT auto-load a config found in the repository unless
+# --unsafe-auto-load-config is passed, by design (a discovered config can suppress
+# findings). So every invocation must pass --config .betterleaks.toml explicitly.
+# Validate: betterleaks config check .betterleaks.toml
+
+betterleaksMinVersion = "1.10.1"
+
+# Inherit the built-in rule set; this file only narrows false positives.
+[extend]
+useDefault = true
+
+# Placeholder: this is the smallest honest example.
+#
+# A filter that suppresses findings whose match lives inside your own template's
+# documentation about secrets is dangerous — it would hide real leaks in exactly the
+# files most likely to discuss them. Prefer `[[rules]]` overrides or, for one-off
+# known-safe values, a baseline (`--baseline-path`) generated deliberately:
+#   betterleaks dir . --config .betterleaks.toml --report-format json --report-path .betterleaks-baseline.json
+#
+# [[rules]]
+# id = "example-token"
+# description = "Local dev token, not a credential"
+# regex = '''DEV-[A-Z0-9]{16}'''
+# keywords = ["DEV-"]
+# confidence = "low"

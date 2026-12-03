@@ -1,0 +1,78 @@
+# prek (pre-commit compatible) hook config — prek.toml, TOML format.
+# Docs: https://prek.j178.dev/configuration/
+# Validate: prek validate-config prek.toml
+# Install shims (stages are not active without this): mise run hooks:install
+
+# Agent work artifacts are gitignored; the pattern is kept here too so a stray
+# Artifacts under .agents/work/ are tracked and deliberately NOT excluded: whole-repo
+# lint and secret scans skip gitignored paths, so tracking is what gets a spec's broken
+# R-id anchors caught by `lychee --offline` at commit time rather than never.
+exclude = { glob = [".env"] }
+
+# One default for every hook, overridable per hook. Without it a hook with no `stages`
+# runs in EVERY installed stage, so each commit-msg ran the whole builtin set plus a
+# second secrets scan. A `stages` key on a repo is ignored (prek warns).
+default_stages = ["pre-commit"]
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "trailing-whitespace" },
+  { id = "end-of-file-fixer" },
+  { id = "check-yaml" },
+  { id = "check-json" },
+  { id = "check-toml" },
+  { id = "check-added-large-files", args = ["--maxkb=512"] },
+  { id = "check-merge-conflict" },
+  { id = "check-case-conflict" },
+  { id = "mixed-line-ending" },
+  { id = "detect-private-key" },
+]
+
+# Commit-message linting. commitlint reads stdin, so filenames are not passed.
+# The `commit-msg` stage also needs its shim: prek install --hook-type commit-msg.
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "commitlint"
+name = "commitlint"
+language = "system"
+entry = "commitlint lint"
+stages = ["commit-msg"]
+pass_filenames = false
+
+# Secrets. --pre-commit --staged scans the staged diff only, which is the correct
+# pre-commit scope and the only mode worth running here (history scans are far slower).
+[[repos.hooks]]
+id = "betterleaks"
+name = "betterleaks"
+language = "system"
+entry = "betterleaks git --pre-commit --staged --config .betterleaks.toml --no-banner --redact"
+pass_filenames = false
+
+# Relative links and file paths, offline, on every commit. This is what catches a
+# requirement link in an artifact pointing at a test file that does not exist.
+[[repos.hooks]]
+id = "lychee-offline"
+name = "lychee (offline)"
+language = "system"
+entry = "lychee --offline --config lychee.toml"
+files = '\.md$'
+
+# Markdown shape.
+[[repos.hooks]]
+id = "rumdl"
+name = "rumdl"
+language = "system"
+entry = "rumdl check"
+files = '\.md$'
+
+# Online link checking is too slow and too network-dependent for a commit.
+[[repos.hooks]]
+id = "lychee-online"
+name = "lychee (online)"
+language = "system"
+entry = "lychee --config lychee.toml ."
+pass_filenames = false
+stages = ["pre-push"]

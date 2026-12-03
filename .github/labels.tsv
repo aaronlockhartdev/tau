@@ -1,0 +1,17 @@
+# Labels for mise run labels:apply — name<TAB>color<TAB>description
+# Colors are hex without the leading #. Re-running is safe (--force).
+# The loop's state machine: a GitHub issue carries exactly one stage/* label at a
+# time, plus exactly one kind/* label for the whole life of the issue. Resume reads
+# these two; the path is intent, so it cannot be inferred from the stage labels.
+stage/spec	0E88FB	Spec drafted, not yet reviewed
+stage/spec-reviewed	5EBEFF	Spec passed the adversarial review
+stage/repro	0ED19A	Bug reproduced, mechanism identified
+stage/tests	28A74F	Acceptance tests written, not yet reviewed
+stage/tests-reviewed	6FDD8C	Acceptance tests cover every requirement
+stage/impl	BFD400	Implementation in progress
+stage/docs	FB8500	Architecture docs updated
+stage/reviewed	1D76D6	Pre-PR review passed
+stage/pr	6E40C9	PR open, awaiting human review
+kind/feature	A2EEEF	Feature loop (8 stages)
+kind/bug	B32542	Bug-fix loop (repro, test, fix, docs, review, PR)
+kind/question	D4C5F9	Needs a human decision before the loop can continue

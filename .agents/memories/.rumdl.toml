@@ -1,0 +1,37 @@
+# rumdl config for subsystem docs only. rumdl discovers a config in the file's own
+# directory, so this shapes .agents/memories/*.md without touching anything else.
+# `extends` keeps the root rule set (MD013 off, MD061 terms) inherited rather than
+# duplicated, because two copies diverge: 16% of doc section pairs in one measured
+# corpus had already drifted apart.
+#
+# Verify: rumdl check .agents/memories   (from the repo root)
+extends = "../../.rumdl.toml"
+
+# Structure is linted, not checked by hand. Contract / Constraints / Verify are the
+# three sections a later agent needs in order to change the subsystem safely, and each
+# has a job a prose overview cannot do:
+#
+#   ## Contract     signatures and behaviour callers may rely on. Link to a fact rather
+#                  than restating it; a restated fact is the one that goes stale.
+#   ## Constraints  invariants and the priority that rules options out. This is where
+#                  rationale belongs, because "we chose X" is useless to whoever has to
+#                  extend it and "Y is not allowed because Z" is not.
+#   ## Verify       a command whose failure means the contract broke. Commands are one
+#                  of the few documentation contents shown to change agent behaviour:
+#                  without one, the next agent has no cheap way to tell whether it
+#                  violated the file it just read.
+#
+# There is deliberately no `## Purpose` or `## Overview` section: repository and
+# subsystem summaries measured no benefit, and the harness already knows which project
+# it is in from the working directory.
+#
+# Anything after the required three is the author's discretion. A subsystem that needs
+# more is usually two subsystems; a split is a rename plus two files, so there is no
+# reason to pre-decide its shape here.
+#
+# Heading text is matched case-insensitively by default; keep the exact spellings below
+# so `lychee` fragments written as (#contract) keep resolving.
+[MD043]
+# Every .md in this directory is held to that shape, so put an index or a scratch note
+# elsewhere — an index that needs a `## Verify` section is not an index.
+headings = ["?", "## Contract", "## Constraints", "## Verify", "*"]

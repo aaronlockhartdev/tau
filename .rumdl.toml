@@ -1,0 +1,52 @@
+# rumdl 0.3.10 — .rumdl.toml (rumdl also reads .rumdlrc.toml and [tool.rumdl] in Cargo.toml)
+# rumdl is markdownlint-compatible (MD### codes). Generate: rumdl init
+# Lint: mise run lint:md   Format: mise run lint:md:fix
+
+[global]
+# `standard` is an explicit choice, not a default left alone: rumdl silently ignores
+# unrecognised flavors (`gfm` falls back to `standard` with no warning, verified), so
+# naming the flavor guards against a plausible-looking value doing nothing.
+flavor = "standard"
+
+# Default rule set minus MD013: requirement tables and spec line-lengths vary with the
+# content, and hard-wrapping a Markdown table makes it unreadable in source.
+disable = ["MD013"]
+
+exclude = [
+  ".git",
+  # Scaffold files, not documentation. `rumdl` would otherwise reject a PR template's
+  # `##` first line under MD041. lychee does crawl this directory, because this repo sets
+  # `hidden = true`; keep the template free of dead links on purpose.
+  ".github",
+  "node_modules",
+  "dist",
+  "build",
+  "vendor",
+  "target",
+]
+
+# Temporal prose is the failure mode that makes documentation rot silently: a sentence
+# about a previous state stays true-looking forever, and the next agent cannot tell
+# which era it describes. This enforces it mechanically instead of leaving it to a
+# review checklist, because a rule that duplicates a linter is a second copy that
+# eventually disagrees with the first.
+#
+# Phrases are chosen so ordinary technical prose survives. Bare `now` and `used to` are
+# NOT here on purpose: "the salt used to hash the password" and "we call `now()` for
+# timestamps" are legitimate, and a rule that fires on them gets ignored within a week.
+# `was used to` keeps the temporal sense without colliding with that construction.
+#
+# TODO/FIXME/HACK are deliberately absent. Verified: MD061 ignores fenced blocks and
+# code spans, so the usual objection (flagging them inside quoted examples) does not
+# apply. They are out because incomplete-work markers belong on the issue, and a spec is
+# allowed to discuss one in prose without the lint treating that as a defect.
+[MD061]
+terms = [
+  "previously",
+  "was used to",
+  "no longer",
+  "recently",
+  "this PR",
+  "now returns",
+]
+case-sensitive = false
