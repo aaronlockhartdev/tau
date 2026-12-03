@@ -247,6 +247,14 @@ Verify: test
 Nothing core appends writes `Role::System`: a turn that uses tools leaves every recorded message
 `User`, `Assistant`, or `Tool`. System-prompt management belongs to a later issue.
 
+### R18: A second turn on a session replays the stored history
+
+Verify: test
+
+After one `prompt` on a session, a second `prompt` on the same session sends a first request equal
+to the transcript the first turn left — both user messages in order, then the new prompt — so the
+provider sees the whole conversation.
+
 ## Out of scope
 
 Streaming, cancellation, wall-clock deadlines (a synchronous loop cannot interrupt a stuck
