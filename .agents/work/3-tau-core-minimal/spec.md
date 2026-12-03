@@ -1,8 +1,8 @@
 # Spec: Tau core (minimal)
 
-Issue #3. This makes the `tau` package the core library: the message model, the provider and tool
-interfaces, the session-store interface, and the turn loop that drives them. Nothing talks to a real
-model or a real database here — that is what the adapter crates are for, and none of them exist yet.
+Issue #3 adds the `tau-core` crate: the message model, the provider and tool
+interfaces, the session-store interface, and the turn loop that drives them. Nothing talks to a
+real model or a real database here — that is what the adapter crates are for, and none exist yet.
 
 Everything below is testable without a network or an executor: the acceptance tests implement
 `Provider`, `Tool` and `SessionStore` in-process and assert on what each receives and returns.
@@ -13,9 +13,9 @@ Everything below is testable without a network or an executor: the acceptance te
 | --- | --- | --- |
 | sync vs async | **Synchronous traits.** | Executor-agnostic by construction, zero dependencies, and every acceptance test is a plain `#[test]`. An async adapter wraps `prompt` in `spawn_blocking`. |
 | dependencies | **None.** `Box<dyn Error + Send + Sync>` for caller errors; tool arguments and parameter schemas stay JSON *text*. | Parsing them in core would force `serde_json` on every caller for a convenience core does not need. |
-| crates | **The root `tau` package is the core.** No `crates/tau-core` yet. | The root manifest already says adapters "depend on this package as a library"; the acceptance target already lives here. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Verified: a root `[package]` with `[workspace] members = ["crates/tau-core"]` builds, and a root-level acceptance test reaches `tau_core` under the same `cargo nextest run --workspace`. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
-| provider-call limit | `Config::max_provider_calls`, default **8**, error on exceed. | A runaway loop must stop by default, and the test sets its own limit. |
+| loop-call limit | `Agent::max_calls`, defaulting to `DEFAULT_MAX_CALLS` = **8**; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core only takes it as a parameter; `tau-config` owns where it comes from once that crate exists. |
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
 | streaming | Out of scope. | Needs a callback or stream type in `Provider`, which changes the interface every adapter implements. |
 
@@ -25,10 +25,13 @@ The shape the requirements below are asserted through. Names may change; the obs
 may not.
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role { System, User, Assistant, Tool }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall { pub id: String, pub name: String, pub args: String } // args: JSON text
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub role: Role,
     pub content: String,
@@ -36,9 +39,13 @@ pub struct Message {
     pub tool_call_id: Option<String>,  // used by Role::Tool: the call this answers
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSpec { pub name: String, pub description: String, pub parameters: String } // parameters: JSON Schema text
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionRequest { pub messages: Vec<Message>, pub tools: Vec<ToolSpec> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion { pub message: Message }
 pub struct Completion { pub message: Message }
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -59,23 +66,29 @@ pub trait SessionStore {
 
 pub struct MemoryStore; // SessionStore, in-process
 
-#[derive(Default)] // max_provider_calls defaults to 8
-pub struct Config { pub max_provider_calls: u32 }
+pub const DEFAULT_MAX_CALLS: u32 = 8; // tau-config supplies this value once it exists
 
+#[derive(Debug)]
 pub enum CoreError {
     Provider(BoxError),
     Storage(BoxError),
     LimitReached { calls: u32 },
 }
+// impl Display + std::error::Error, where source() is the wrapped BoxError and None for
+// LimitReached, so a test can assert on the text of a carried error
 
 pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
     pub store: S,
-    pub tools: Vec<Box<dyn Tool>>,
-    pub config: Config,
+    pub tools: Vec<Box<dyn Tool + Send + Sync>>,
+    pub max_calls: u32,
 }
 
 impl<P: Provider, S: SessionStore> Agent<P, S> {
+    /// Defaults applied; a caller overrides `tools` and `max_calls` by field.
+    pub fn new(provider: P, store: S) -> Self {
+        Self { provider, store, tools: Vec::new(), max_calls: DEFAULT_MAX_CALLS }
+    }
     /// One user turn: append the prompt, call the provider until an answer has no
     /// tool calls, return the final assistant text.
     pub fn prompt(&mut self, session: &str, text: &str) -> Result<String, CoreError>;
@@ -91,22 +104,31 @@ A field a role does not use is empty or `None`. Core does not reject nonsense co
 
 Verify: test
 
-`prompt` returns the `content` of that answer unchanged.
+`prompt` returns the `content` of that answer unchanged, the provider is asked exactly once, and
+no registered tool is invoked.
 
 ### R2: The session records every message the turn produces, in order
 
 Verify: test
 
-The user prompt comes first, then the assistant answer, then — for a turn that used tools — each
-assistant call message and each tool result, in the order they happened. `SessionStore::messages`
-for that session is the transcript.
+Against `Agent` configured with `MemoryStore`, the transcript for the session, in append order,
+is: the user prompt; then for each provider round trip, the assistant message and — if it carried
+calls — one `Role::Tool` result per call in call order; then the final assistant message last. A
+turn that used no tools records exactly two messages.
+
+Appends are immediate and never rolled back: after `prompt` returns — success, `Provider`,
+`Storage`, or `LimitReached` — `messages` holds exactly what was appended up to the failure point,
+starting with the user prompt.
 
 ### R3: Each tool call in an answer is dispatched to the registered tool
 
 Verify: test
 
-The tool whose `spec().name` matches the call name receives the call's `args` text verbatim, once,
-in the order the calls appeared.
+Calls in one answer are dispatched sequentially, in call order, by exact string equality between
+`ToolCall.name` and `Tool::spec().name`, first registered match wins; the tool receives the call's
+`args` text verbatim, once. The `Role::Tool` results are appended in that same order before the
+next provider call. Core does not deduplicate ids: two calls sharing an id yield two results
+carrying it.
 
 ### R4: A tool result answers the call it came from
 
@@ -120,59 +142,104 @@ and whose `content` is what the tool returned.
 Verify: test
 
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
-observed by the provider; the second request contains the tool result.
+A provider that asks for a tool once, then answers, takes two provider calls and both requests are
+observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
+moment — nothing added, nothing dropped — so the second request holds the tool result and a second
+`prompt` on the same session replays the stored history.
 
 ### R6: The provider sees every registered tool
 
 Verify: test
 
-Each request's `tools` carries the `ToolSpec` of every tool registered on the agent, and an agent
-with no tools sends an empty list.
+Each request's `tools` carries the `ToolSpec` of every tool registered on the agent, in
+registration order. Duplicate names are not deduplicated.
 
 ### R7: A call naming no registered tool is answered with an error
 
 Verify: test
 
-The provider receives a `Role::Tool` result for that call id whose content says no such tool
-exists, and the turn continues to the next provider call.
+No registered tool is invoked for the name, and the provider receives a `Role::Tool` result for
+that call id whose content is exactly `no such tool: <name>`.
 
 ### R8: A failing tool is answered with its error text
 
 Verify: test
 
 `Tool::call` returning `Err` produces a `Role::Tool` result whose content is the error's `Display`
+text.
 text, and the turn continues to the next provider call.
 
 ### R9: The turn stops at the provider-call limit
 
 Verify: test
 
-With `max_provider_calls` set to *n* against a provider that always asks for a tool, `prompt`
-returns `CoreError::LimitReached { calls: n }` after exactly *n* provider calls.
+With `max_calls` set to *n* against a provider that always asks for a tool, `prompt` returns
+`CoreError::LimitReached { calls: n }` and exactly *n* requests reach the provider; the *n* + 1-th
+is never attempted. The budget counts every call to `Provider::complete`, including the final
+answering call, and `calls` is the configured limit. With `max_calls = 1`, a provider that answers
+without tool calls on its first response succeeds.
 
 ### R10: A provider failure ends the turn
 
 Verify: test
 
-`Provider::complete` returning `Err` makes `prompt` return `CoreError::Provider` carrying that
-error; no further provider call is made.
+`Provider::complete` returning `Err` makes `prompt` return `CoreError::Provider` whose `source()`,
+`Display`-ed, equals the error text the provider returned; no further provider call is made.
 
 ### R11: An unknown session has no messages
 
 Verify: test
 
-`SessionStore::messages` for a session id that was never appended to returns an empty list and is
+`MemoryStore::messages` for a session id that was never appended to returns an empty list and is
+not an error.
 not an error.
 
 ### R12: Sessions in one store are isolated
 
 Verify: test
 
-Appending to session `a` and session `b` leaves each session's `messages` containing only its own,
-in its own order.
+`MemoryStore` appended to under session `a` and session `b` gives each session `messages`
+containing only its own, in its own order.
+
+### R13: An agent with no tools sends an empty tool list
+
+Verify: test
+
+Each request's `tools` is an empty list, not absent and not defaulted to anything.
+
+### R14: A tool error does not end the turn
+
+Verify: test
+
+Whether the call named no tool (R7) or the tool failed (R8), the turn continues: the provider is
+asked again and `prompt` returns the final answer rather than an error.
+
+### R15: A session-store failure surfaces as a storage error
+
+Verify: test
+
+A `SessionStore` whose `append` or `messages` returns `Err` makes `prompt` return
+`CoreError::Storage` whose `source()`, `Display`-ed, equals that error text, and no provider call
+follows a failed append.
+
+### R16: The default provider-call budget is 8
+
+Verify: test
+
+`DEFAULT_MAX_CALLS` is 8, an `Agent` built by `new` carries it, and a turn needing two provider
+calls succeeds against that default.
+
+### R17: The loop never synthesises a `Role::System` message
+
+Verify: test
+
+Nothing core appends writes `Role::System`: a turn that uses tools leaves every recorded message
+`User`, `Assistant`, or `Tool`. System-prompt management belongs to a later issue.
 
 ## Out of scope
 
-Streaming, cancellation, retry and backoff, token counting, subagents, MCP, parallel tool
-execution, on-disk storage formats, provider implementations, system-prompt management, and any
-crate other than this one.
+Streaming, cancellation, wall-clock deadlines (a synchronous loop cannot interrupt a stuck
+`Provider::complete`; bounding one needs an injected clock, so `max_calls` is the only guard this
+issue ships), retry and backoff, token counting, subagents, MCP, parallel tool execution, on-disk
+storage formats, provider implementations, system-prompt management, configuration loading
+(`tau-config`, which does not exist yet), and any crate other than `tau-core`.
