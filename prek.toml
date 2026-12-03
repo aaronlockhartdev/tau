@@ -29,8 +29,13 @@ hooks = [
   { id = "detect-private-key" },
 ]
 
-# Commit-message linting. commitlint reads stdin, so filenames are not passed.
-# The `commit-msg` stage also needs its shim: prek install --hook-type commit-msg.
+# Commit-message linting. The `commit-msg` stage also needs its shim:
+# prek install --hook-type commit-msg.
+#
+# `--message` takes a FILE, not a message body (verified on 0.13.0), which is exactly
+# what prek passes with pass_filenames. Bare `commitlint lint` reads .git/COMMIT_EDITMSG
+# and in a worktree `.git` is a pointer file, so it died with "open .git/COMMIT_EDITMSG:
+# not a directory" — every commit in a loop worktree was rejected.
 [[repos]]
 repo = "local"
 
@@ -38,9 +43,9 @@ repo = "local"
 id = "commitlint"
 name = "commitlint"
 language = "system"
-entry = "commitlint lint"
+entry = "commitlint lint --message"
 stages = ["commit-msg"]
-pass_filenames = false
+pass_filenames = true
 
 # Secrets. --pre-commit --staged scans the staged diff only, which is the correct
 # pre-commit scope and the only mode worth running here (history scans are far slower).
