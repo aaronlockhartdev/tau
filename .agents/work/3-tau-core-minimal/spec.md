@@ -11,9 +11,9 @@ Everything below is testable without a network or an executor: the acceptance te
 
 | Decision | Proposal | Why |
 | --- | --- | --- |
-| sync vs async | **Synchronous traits.** | Executor-agnostic by construction, and every acceptance test is a plain `#[test]`. An async adapter wraps `prompt` in `spawn_blocking`. |
-| dependencies | **`thiserror` and `serde_json`.** `CoreError` derives `Error`; tool arguments and parameter schemas are `serde_json::Value`. | Both remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` here means each adapter reparses the same bytes. Cost measured: 13 lockfile entries, and the code linked beyond the two crates themselves is `itoa`, `memchr`, `zmij` and `serde_core`. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Verified: a root `[package]` with `[workspace] members = ["crates/tau-core"]` builds, and a root-level acceptance test reaches `tau_core` under the same `cargo nextest run --workspace`. |
+| sync vs async | **Synchronous traits.** | Executor-agnostic by construction, and every acceptance test is a plain `#[test]`. An async adapter drives an `Agent` it owns on a thread of its choosing; adding the `Send + 'static` bounds that would let it hand one off is that adapter's call, not core's. |
+| dependencies | **`thiserror` and `serde_json`.** `CoreError` derives `Error`; tool arguments and parameter schemas are `serde_json::Value`. | Both remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` here means each adapter reparses the same bytes. Expected cost, from a scratch crate on this toolchain carrying the same two deps at the same edition — 13 lockfile entries, of which the code linked beyond the two crates is `itoa`, `memchr`, `zmij` and `serde_core`. `tau-core` itself takes nothing else, so the lockfile delta lands with the implementation. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` with core through `[workspace.dependencies]` so its `json!` literals are the same type core's fields take; see the `Value` re-export below. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::max_calls`, defaulting to `DEFAULT_MAX_CALLS` = **8**; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core only takes it as a parameter; `tau-config` owns where it comes from once that crate exists. |
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
@@ -79,6 +79,8 @@ pub enum CoreError {
 // `source()` is the wrapped error, None for LimitReached, so a test can assert on the text of a
 // carried error.
 
+pub use serde_json::Value; // the harness names this, never the `serde_json` crate directly
+
 pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
     pub store: S,
@@ -97,8 +99,9 @@ impl<P: Provider, S: SessionStore> Agent<P, S> {
 }
 ```
 
-A field a role does not use is empty or `None`. Core does not reject nonsense combinations (a
-`Role::User` carrying `tool_calls`); an adapter that cannot map one says so in its own error.
+A field a role does not use is empty: `String::new()` for `content`, an empty `Vec` or `None`. Core
+does not reject nonsense combinations (a `Role::User` carrying `tool_calls`); an adapter that cannot
+map one says so in its own error.
 
 `args` and `parameters` are `Value` because a provider has already parsed them by the time core
 sees them; core never parses or validates JSON, so malformed tool arguments are the provider
@@ -118,13 +121,15 @@ no registered tool is invoked.
 Verify: test
 
 Against `Agent` configured with `MemoryStore`, the transcript for the session, in append order,
-is: the user prompt; then for each provider round trip, the assistant message and — if it carried
-calls — one `Role::Tool` result per call in call order; then the final assistant message last. A
+is: the user prompt; then, for each provider round trip whose answer carried calls, that
+assistant message followed by one `Role::Tool` result per call in call order; then the answering
+assistant message, once, last.
 turn that used no tools records exactly two messages.
 
 Appends are immediate and never rolled back: after `prompt` returns — success, `Provider`,
 `Storage`, or `LimitReached` — `messages` holds exactly what was appended up to the failure point,
-starting with the user prompt.
+starting with the user prompt — except when that append itself failed, leaving the transcript
+empty.
 
 ### R3: Each tool call in an answer is dispatched to the registered tool
 
@@ -149,15 +154,15 @@ Verify: test
 
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
-moment — nothing added, nothing dropped — so the second request holds the tool result and a second
-`prompt` on the same session replays the stored history.
+moment — nothing added, nothing dropped.
 
 ### R6: The provider sees every registered tool
 
 Verify: test
 
 Each request's `tools` carries the `ToolSpec` of every tool registered on the agent, in
-registration order. Duplicate names are not deduplicated.
+registration order. Duplicate names are not deduplicated, so the two fakes must differ in some field
+other than `name` for that to be observable.
 
 ### R7: A call naming no registered tool is answered with an error
 
@@ -180,8 +185,11 @@ Verify: test
 With `max_calls` set to *n* against a provider that always asks for a tool, `prompt` returns
 `CoreError::LimitReached { calls: n }` and exactly *n* requests reach the provider; the *n* + 1-th
 is never attempted. The budget counts every call to `Provider::complete`, including the final
-answering call, and `calls` is the configured limit. With `max_calls = 1`, a provider that answers
-without tool calls on its first response succeeds.
+answering call, and `calls` is the configured limit. The round that exhausts the budget still
+dispatches its tool calls and records them: the limit is checked before `Provider::complete`, not
+before dispatch. With `max_calls = 1`, a provider that answers without tool calls on its first
+response succeeds; with `max_calls = 0` no request reaches the provider and `prompt` returns
+`LimitReached { calls: 0 }`.
 
 ### R10: A provider failure ends the turn
 
@@ -208,9 +216,9 @@ containing only its own, in its own order.
 
 Verify: test
 
-Each request's `tools` is an empty list, not absent and not defaulted to anything.
+Each request's `tools` is an empty list.
 
-### R14: A tool error does not end the turn
+### R14: A tool-call failure does not end the turn
 
 Verify: test
 
