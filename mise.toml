@@ -16,9 +16,14 @@ node = "22"
 lychee = "0.24.2"
 gh = "latest"
 
-# Not pinned here: the acceptance-test runner belongs to the project's stack.
-# Add it when a stack is chosen so `mise run test` can exist.
-
+# The stack: a Rust core with Rust UI adapters on top of it. Ordering is load-bearing:
+# mise puts [tools] entries on PATH in this order, and ~/.cargo/bin carries an older
+# rustup-built cargo-nextest. Listed after `rust`, this pin is decorative and the older
+# binary wins (verified both orderings).
+cargo-nextest = "0.9.152"
+# mise's `stable` resolves to the rustup toolchain already on this machine, so clippy
+# and rustfmt come with it; a mise-installed toolchain would not have them by default.
+rust = "stable"
 
 [tasks."hooks:install"]
 description = "Install prek shims (pre-commit, commit-msg, pre-push) and the prek config"
@@ -168,7 +173,7 @@ warn() { printf '  warn %s\\n' "$1"; }
 common=$(git rev-parse --git-common-dir)
 
 
-for t in prek lychee rumdl betterleaks commitlint gh jq; do
+for t in prek lychee rumdl betterleaks commitlint gh jq cargo cargo-nextest; do
   command -v "$t" > /dev/null 2>&1 && ok "$t $($t --version 2>&1 | head -1)" \\
     || bad "$t not on PATH (mise install)"
 done
@@ -200,7 +205,7 @@ signing=$(git config --global commit.gpgsign || true)
   && warn "global commit.gpgsign=true; subagents cannot answer a passphrase prompt" \\
   || ok "global commit signing not forced"
 
-for f in prek.toml lychee.toml .rumdl.toml .betterleaks.toml .commitlint.yaml .github/labels.tsv; do
+for f in prek.toml lychee.toml Cargo.toml .rumdl.toml .betterleaks.toml .commitlint.yaml .github/labels.tsv; do
   [ -f "$f" ] && ok "config: $f" || bad "missing config: $f"
 done
 
@@ -229,3 +234,26 @@ run = "lychee --offline --config lychee.toml ."
 [tasks."lint:links:online"]
 description = "Check every link including external URLs"
 run = "lychee --config lychee.toml ."
+
+# The stack's checks. The loop calls these by name and never a raw runner, so a task
+# that runs nothing would report a false green: nextest exits 4 on an empty test set
+# (verified), and `--no-tests=fail` makes that explicit rather than the default.
+[tasks.test]
+description = "Run the acceptance suite (fails on an empty test set)"
+run = "cargo nextest run --workspace --no-tests=fail"
+
+[tasks.typecheck]
+description = "Type-check all targets including tests, without producing binaries"
+run = "cargo check --workspace --all-targets"
+
+[tasks.build]
+description = "Build the workspace"
+run = "cargo build --workspace"
+
+[tasks."lint:rust"]
+description = "Clippy across all targets, warnings as errors"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks."fmt:rust"]
+description = "Format Rust in place (the rustfmt hook only checks)"
+run = "cargo fmt --all"

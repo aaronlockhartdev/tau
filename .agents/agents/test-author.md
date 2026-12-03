@@ -13,7 +13,8 @@ Two inputs, one rulebook. Your spawn prompt says which:
 - **feature**: `spec.md` — write one test per `R<n>` marked `Verify: test`
 - **bug**: `repro.md` — write one test that fails for the stated mechanism
 
-Write tests only under the acceptance test path named in your spawn prompt. Name each test after
+Write tests only under `tests/acceptance/`, declaring each new file as `mod <name>;` in `main.rs` —
+an undeclared file never compiles and stays silently green. Name each test after
 the id it covers. Run them; the feature set is expected red and the bug test must be red — a green
 new test proves nothing was pinned.
 

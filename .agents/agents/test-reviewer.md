@@ -20,7 +20,7 @@ Feature path:
    what a human must do and whether you could check any of it.
 3. Each test asserts behaviour its requirement actually states. A test asserting something extra
    will break future work for no reason.
-4. Each test would fail if its requirement broke. Run the test suite against the current tree and
+4. Each test would fail if its requirement broke. Run `mise run test` against the current tree and
    confirm the tests are red for the reason the requirement implies, not an import error, a missing
    fixture, or a typo in the assertion.
 5. Tests assert through public interfaces. Internal assertions survive the wrong changes.

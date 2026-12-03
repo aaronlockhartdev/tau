@@ -26,7 +26,8 @@ paths, validation at boundaries, anything that will break at scale, risky code w
 it, lines no requirement asked for. Coverage claims are derived by grepping requirement ids, never
 taken from an artifact.
 
-Run the tests and lint yourself. The tree's state is as of your run, not as of the coder's report.
+Run `mise run test`, `typecheck`, `lint:rust`, `lint:md` and `lint:links` yourself. The tree's
+state is as of your run, not as of the coder's report.
 
 Your final message is the review artifact: `## Manual verdicts`, `## Findings`, `## Verdict`
 (`pass` or `fail`). Report a `fail` when a requirement is unmet, untested, or unverified — the

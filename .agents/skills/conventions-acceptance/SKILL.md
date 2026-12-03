@@ -34,9 +34,20 @@ Coverage is derived, never asserted:
 - a requirement in neither bucket is a gap, not a pass
 
 ```bash
-grep -rn '\bR[0-9]\+\b' <test paths>     # which ids appear
-grep -c 'Verify: test' spec.md           # how many must appear
+# Derived in both directions; the first drops `manual` ids by pairing heading with Verify.
+need=$(awk '/^### R/{gsub(/:/,"",$2); id=$2} /^Verify: test/{if(id!="")print id}' spec.md | sort -u)
+# Tests name the id as a `_R<n>` suffix, so a leading \b would match nothing in the name.
+have=$(grep -rhoE '_R[0-9]+' tests/acceptance/ | sed 's/^_//' | sort -u)
+comm -23 <(echo "$need") <(echo "$have")     # uncovered: this must print nothing
 ```
+
+## Rust layout
+
+Acceptance tests live in the `acceptance` target at `tests/acceptance/`, run by `mise run test`
+(nextest). cargo discovers exactly one target there: `main.rs`. Every test file is a module beside
+it and must be declared in `main.rs` as `mod <name>;` — an undeclared file is never compiled and
+its absence is silent, so `every_acceptance_file_is_declared` in `main.rs` fails the run when a
+declaration is missing.
 
 ## Tests
 

@@ -1,0 +1,12 @@
+[package]
+name = "tau"
+version = "0.1.0"
+edition = "2024"
+# There is nothing to publish yet and `cargo publish` would ship the acceptance
+# wiring to crates.io under this name. Remove when tau-core is ready to be used.
+publish = false
+
+# A workspace root: the core library and each UI adapter (`tau-ui` first) land as
+# members under crates/ and depend on this package as a library. Members are added
+# by the loop that creates them, not here — a virtual manifest with no members
+# fails every cargo command (verified: exit 101).

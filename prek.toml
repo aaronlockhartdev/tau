@@ -76,3 +76,24 @@ language = "system"
 entry = "lychee --config lychee.toml ."
 pass_filenames = false
 stages = ["pre-push"]
+
+# Rust formatting. `--check` so the hook never rewrites a tree mid-commit: it reports
+# instead, and the fix is `mise run fmt:rust`.
+[[repos.hooks]]
+id = "rustfmt"
+name = "rustfmt"
+language = "system"
+entry = "cargo fmt --all -- --check"
+files = '\.rs$'
+pass_filenames = false
+
+# Lint. Whole-workspace, so it cannot take the staged file list, and slow enough that
+# it belongs on pre-push rather than pre-commit — GPUI adapters will make it slower.
+[[repos.hooks]]
+id = "clippy"
+name = "clippy"
+language = "system"
+entry = "cargo clippy --workspace --all-targets -- -D warnings"
+files = '\.rs$'
+pass_filenames = false
+stages = ["pre-push"]
