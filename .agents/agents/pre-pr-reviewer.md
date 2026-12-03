@@ -1,6 +1,6 @@
 ---
 name: pre-pr-reviewer
-description: Adversarial review of the finished change before the PR: code quality plus manual-verification verdicts.
+description: Adversarial review of a finished change before the PR, covering code quality and manual-verification verdicts.
 tools: read, grep, find, bash
 extensions: none
 skills: conventions-review, conventions-code, conventions-docs

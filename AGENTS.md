@@ -10,9 +10,9 @@ adoption.
 - `mise run` lists every command.
 - `.agents/memories/` holds one file per subsystem. List it before touching a subsystem; read
   that file before changing it.
-- `init` and `loop` are skills you use directly. `conventions-*` files load into subagents; keep
-  them out of this session except `conventions-acceptance` while writing a spec, the one artifact
-  the session writes itself.
+- `init` and `loop` are skills you use directly. `conventions-*` load into subagents, so do not
+  read them here except `conventions-acceptance` while writing a spec, the one artifact this
+  session writes itself.
 
 ## Layout
 
@@ -26,4 +26,4 @@ adoption.
 ## Rules
 
 - Requirements are `R<n>`, and every one carries `Verify: test` or `Verify: manual`
-  (`conventions-acceptance.md`).
+  (`conventions-acceptance`).

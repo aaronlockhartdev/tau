@@ -1,3 +1,10 @@
+---
+name: conventions-docs
+description: The per-subsystem documentation shape and what belongs in it. Preloaded into the
+  documenter and pre-PR reviewer roles.
+disable-model-invocation: true
+---
+
 # Documentation conventions
 
 `.agents/memories/<subsystem>.md` documents one subsystem. One file per subsystem, named after

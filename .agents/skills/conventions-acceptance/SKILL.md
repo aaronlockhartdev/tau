@@ -1,3 +1,10 @@
+---
+name: conventions-acceptance
+description: The R<n> requirement format and Verify test/manual classification. Preloaded into
+  the roles that write or judge specs and acceptance tests.
+disable-model-invocation: true
+---
+
 # Acceptance conventions
 
 ## Requirements

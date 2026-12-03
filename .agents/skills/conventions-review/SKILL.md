@@ -1,3 +1,10 @@
+---
+name: conventions-review
+description: How to review another agent's artifact and report findings with evidence. Preloaded
+  into every reviewer role.
+disable-model-invocation: true
+---
+
 # Review conventions
 
 You are reviewing an artifact written by another agent. Your job is to find what is wrong or

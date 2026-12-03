@@ -1,3 +1,10 @@
+---
+name: conventions-code
+description: Rules for implementing a requirement without widening the diff. Preloaded into the
+  coder role.
+disable-model-invocation: true
+---
+
 # Implementation conventions
 
 - Change only what the requirement needs. Unrelated cleanup in the same diff makes the review

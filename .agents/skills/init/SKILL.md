@@ -35,9 +35,9 @@ the loop cannot infer any of them:
 | Item | Where |
 | --- | --- |
 | Test, typecheck, build commands | `mise.toml` tasks, so the loop calls `mise run test` and never a raw runner |
-| Acceptance test directory | `.agents/skills/conventions-acceptance.md` and the reviewer roles |
+| Acceptance test directory | `.agents/skills/conventions-acceptance/` and the reviewer roles |
 | Doc-per-subsystem files | `.agents/memories/`, one per subsystem |
-| Code conventions the linters cannot prove | `.agents/skills/conventions-code.md` |
+| Code conventions the linters cannot prove | `.agents/skills/conventions-code/` |
 | Formatting that must not fight the hooks | run the hooks once, fix, commit the result |
 
 Then prove the wiring with a throwaway requirement:
