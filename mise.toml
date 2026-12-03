@@ -64,7 +64,7 @@ issue="${usage_issue:?}"
 # A number that does not exist on GitHub gets caught before a worktree is made.
 gh issue view "$issue" --json number,title > /dev/null
 branch="issue-$issue"
-path="../$(basename "$PWD")-$issue"
+path=".worktrees/issue-$issue"
 if git show-ref --verify --quiet "refs/heads/$branch"; then
   echo "branch $branch already exists"
   git worktree list
@@ -153,7 +153,7 @@ run = """
 set -euo pipefail
 issue="${usage_issue:?}"
 branch="issue-$issue"
-path="../$(basename "$PWD")-$issue"
+path=".worktrees/issue-$issue"
 git worktree remove "$path"
 git worktree prune
 git branch -d "$branch"

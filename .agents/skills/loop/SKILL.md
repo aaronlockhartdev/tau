@@ -15,7 +15,7 @@ path of its input artifact.
 ```bash
 gh issue view <issue> --json number,title,labels
 mise run loop:worktree <issue>
-cd ../<repo>-<issue> && mise trust -y && mise run hooks:install
+cd .worktrees/issue-<issue> && mise trust -y && mise run hooks:install
 ```
 
 Read the whole issue before the worktree: you need its `kind/*` label to pick the path and its body
