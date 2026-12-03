@@ -11,8 +11,8 @@ Everything below is testable without a network or an executor: the acceptance te
 
 | Decision | Proposal | Why |
 | --- | --- | --- |
-| sync vs async | **Synchronous traits.** | Executor-agnostic by construction, zero dependencies, and every acceptance test is a plain `#[test]`. An async adapter wraps `prompt` in `spawn_blocking`. |
-| dependencies | **None.** `Box<dyn Error + Send + Sync>` for caller errors; tool arguments and parameter schemas stay JSON *text*. | Parsing them in core would force `serde_json` on every caller for a convenience core does not need. |
+| sync vs async | **Synchronous traits.** | Executor-agnostic by construction, and every acceptance test is a plain `#[test]`. An async adapter wraps `prompt` in `spawn_blocking`. |
+| dependencies | **`thiserror` and `serde_json`.** `CoreError` derives `Error`; tool arguments and parameter schemas are `serde_json::Value`. | Both remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` here means each adapter reparses the same bytes. Cost measured: 13 lockfile entries, and the code linked beyond the two crates themselves is `itoa`, `memchr`, `zmij` and `serde_core`. |
 | crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Verified: a root `[package]` with `[workspace] members = ["crates/tau-core"]` builds, and a root-level acceptance test reaches `tau_core` under the same `cargo nextest run --workspace`. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::max_calls`, defaulting to `DEFAULT_MAX_CALLS` = **8**; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core only takes it as a parameter; `tau-config` owns where it comes from once that crate exists. |
@@ -29,7 +29,7 @@ may not.
 pub enum Role { System, User, Assistant, Tool }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCall { pub id: String, pub name: String, pub args: String } // args: JSON text
+pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -40,12 +40,11 @@ pub struct Message {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolSpec { pub name: String, pub description: String, pub parameters: String } // parameters: JSON Schema text
+pub struct ToolSpec { pub name: String, pub description: String, pub parameters: serde_json::Value }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionRequest { pub messages: Vec<Message>, pub tools: Vec<ToolSpec> }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Completion { pub message: Message }
 pub struct Completion { pub message: Message }
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -56,7 +55,7 @@ pub trait Provider {
 
 pub trait Tool {
     fn spec(&self) -> ToolSpec;
-    fn call(&self, args: &str) -> Result<String, BoxError>; // Err text goes back to the model
+    fn call(&self, args: &serde_json::Value) -> Result<String, BoxError>; // Err text goes back to the model
 }
 
 pub trait SessionStore {
@@ -68,14 +67,17 @@ pub struct MemoryStore; // SessionStore, in-process
 
 pub const DEFAULT_MAX_CALLS: u32 = 8; // tau-config supplies this value once it exists
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum CoreError {
-    Provider(BoxError),
-    Storage(BoxError),
+    #[error("provider: {0}")]
+    Provider(#[source] BoxError),
+    #[error("session store: {0}")]
+    Storage(#[source] BoxError),
+    #[error("provider call limit reached after {calls} calls")]
     LimitReached { calls: u32 },
 }
-// impl Display + std::error::Error, where source() is the wrapped BoxError and None for
-// LimitReached, so a test can assert on the text of a carried error
+// `source()` is the wrapped error, None for LimitReached, so a test can assert on the text of a
+// carried error.
 
 pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
@@ -97,6 +99,10 @@ impl<P: Provider, S: SessionStore> Agent<P, S> {
 
 A field a role does not use is empty or `None`. Core does not reject nonsense combinations (a
 `Role::User` carrying `tool_calls`); an adapter that cannot map one says so in its own error.
+
+`args` and `parameters` are `Value` because a provider has already parsed them by the time core
+sees them; core never parses or validates JSON, so malformed tool arguments are the provider
+implementation's error to report, not a case any requirement here tests.
 
 ## Requirements
 
@@ -126,7 +132,7 @@ Verify: test
 
 Calls in one answer are dispatched sequentially, in call order, by exact string equality between
 `ToolCall.name` and `Tool::spec().name`, first registered match wins; the tool receives the call's
-`args` text verbatim, once. The `Role::Tool` results are appended in that same order before the
+`args` value, once. The `Role::Tool` results are appended in that same order before the
 next provider call. Core does not deduplicate ids: two calls sharing an id yield two results
 carrying it.
 
@@ -141,7 +147,6 @@ and whose `content` is what the tool returned.
 
 Verify: test
 
-A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
 moment — nothing added, nothing dropped — so the second request holds the tool result and a second
@@ -167,7 +172,6 @@ Verify: test
 
 `Tool::call` returning `Err` produces a `Role::Tool` result whose content is the error's `Display`
 text.
-text, and the turn continues to the next provider call.
 
 ### R9: The turn stops at the provider-call limit
 
@@ -191,7 +195,6 @@ Verify: test
 Verify: test
 
 `MemoryStore::messages` for a session id that was never appended to returns an empty list and is
-not an error.
 not an error.
 
 ### R12: Sessions in one store are isolated
