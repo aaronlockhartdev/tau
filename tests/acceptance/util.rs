@@ -10,7 +10,13 @@
 //! that has no `use tau_core::*;` would otherwise have to write a 6-segment path for every type in
 //! the surface (`crate::util::tau_core::ToolCall`, …). `util` is the one module that glob-imports the
 //! surface, and it re-exports the names so a sibling module can say `util::ToolCall`.
-#![allow(dead_code)] // shared across modules; not every fixture is used by every file
+// `allow` rather than `expect`: whether this fires depends on which fixtures the sibling modules
+// happen to reach for, so an unfulfilled expectation would be a false alarm on a tree where every
+// fixture is live.
+#![allow(
+    dead_code,
+    reason = "shared across modules; not every fixture is used by every file"
+)]
 
 pub use tau_core::*;
 // `tau-core` re-exports `async_trait` because an impl of `Provider` or `Tool` names the attribute it
@@ -1090,10 +1096,18 @@ impl Default for FailingStore {
     }
 }
 
+// The lock guards are taken with `map_err` rather than `expect` because `unwrap_in_result` is not
+// test-aware (see `clippy.toml`): it fires on a test fixture whose job is to hand `BoxError` back to
+// core, and `BoxError` is the channel the trait already uses for "this store call failed". The whole
+// point of those `expect`s was to say *which* lock, so the propagated text names it too. No test
+// poisons these private locks, so the path is unreachable for the suite either way.
 impl SessionStore for FailingStore {
     fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
         let index = {
-            let mut guard = self.appends.lock().expect("appends");
+            let mut guard = self
+                .appends
+                .lock()
+                .map_err(|poison| format!("FailingStore appends lock poisoned: {poison:?}"))?;
             let index = guard.len();
             // Record the attempt, not a success: nothing is delegated on a refused call.
             guard.push((session.to_string(), message.clone()));
@@ -1107,7 +1121,10 @@ impl SessionStore for FailingStore {
 
     fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError> {
         let index = {
-            let mut guard = self.reads.lock().expect("reads");
+            let mut guard = self
+                .reads
+                .lock()
+                .map_err(|poison| format!("FailingStore reads lock poisoned: {poison:?}"))?;
             let index = *guard;
             *guard += 1;
             index
@@ -1166,11 +1183,12 @@ impl Default for SharedStore {
     }
 }
 
+// Same poison handling as `FailingStore`'s impl above.
 impl SessionStore for SharedStore {
     fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
         self.sessions
             .lock()
-            .expect("shared store")
+            .map_err(|poison| format!("SharedStore lock poisoned: {poison:?}"))?
             .entry(session.to_string())
             .or_default()
             .push(message.clone());
@@ -1181,7 +1199,7 @@ impl SessionStore for SharedStore {
         Ok(self
             .sessions
             .lock()
-            .expect("shared store")
+            .map_err(|poison| format!("SharedStore lock poisoned: {poison:?}"))?
             .get(session)
             .cloned()
             .unwrap_or_default())
