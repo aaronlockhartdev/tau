@@ -19,13 +19,13 @@ the one that loses the least information, and the losses are named.
 | Decision | Proposal | Why |
 | --- | --- | --- |
 | async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the shape that composes, which is what a consumer running several turns concurrently needs. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
-| dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified here by compilation: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
+| dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` — that is a harness tool, and a harness that picked it up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified here by compilation: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries, meaning the turn's first poll (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
 | streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` ending in `Answer` or exactly one `Err` (R19). | `Stream` is the shape that composes and that a consumer can move between threads (R22); a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
 | message content | **`Vec<ContentBlock>`**, not `String`. | All three providers accept non-text parts in a user message today (Chat Completions `image_url`/`input_audio`/`file`; Responses `input_image`/`input_file`; Anthropic image and document blocks), and an assistant round interleaves text, reasoning, and calls in the order the model produced them. A `String` cannot hold either, and every requirement would have to break to add it later. |
-| reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. |
+| reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. Core does not reconcile the conventions — it carries an opaque `signature` on the block a provider reported it on, and each adapter maps its own field to and from that. So `signature` lives on `Reasoning` and nowhere else: Anthropic's `thinking.signature` and Responses' `encrypted_content` both describe reasoning, and Gemini's `thoughtSignature` belongs on the function-call part, which is `ToolCall` (hence its `#[non_exhaustive]`), not on `Text`. |
 | round assembly | **The provider reports the finished round.** The provider stream's terminal item is `ProviderEvent::Completed`, carrying the assistant `Message` to record, whose `stop` is why the round ended — one field, so a provider cannot report a stop that disagrees with its own message. | Providers already do this — Anthropic sends `message_delta` with `stop_reason`, Responses sends `output_item.done` with the whole item, and the signature above arrives there and nowhere else. So core does not guess a message by concatenating deltas it forwarded; it stores what the provider said it produced. Deltas stay the display path. `pi` is the same: the partial in context is replaced by the final message at `done`. |
 | stop reasons | **One `StopReason` enum, `#[non_exhaustive]`, with an `Other(String)` catch-all.** | Lossless mapping is impossible, so the shape admits it: Chat Completions has `stop`/`length`/`tool_calls`/`content_filter`; Responses has no finish reason at all, only `status` plus `incomplete_details.reason` (`max_output_tokens`/`max_messages`/`content_filter`/`steered`); Anthropic has `end_turn`/`max_tokens`/`stop_sequence`/`tool_use`/`pause_turn`/`refusal`/`model_context_window_exceeded`. `pause_turn`, `model_context_window_exceeded`, `max_messages` and `steered` have no counterpart, and Anthropic's `refusal` is not `content_filter`. A forced five-value mapping would silently rewrite all four. |
 | truncation | **A `Length` round's tool calls are failed, not executed.** | `pi`'s rule, and the reason is in its comment: a cut-off answer may leave every call in it carrying truncated arguments, so running them risks damage the model never asked for. This is why `StopReason` is on the recorded message and not only on the consumer's stream. |
@@ -42,7 +42,7 @@ pin several observables under one heading. That is a deliberate waiver, not an o
 names an id it never renumbers, so splitting one observable out would strand it under an id far from
 the behaviour it completes. Ids did move before any test referenced one — withdrawing a heading in
 `6cc93fc` pulled R23–R25 down a place — and that was free only because nothing pointed at them yet.
-completes. The harness matches tests on the id, so those three are expected to yield several `#[test]`
+The harness matches tests on the id, so those three are expected to yield several `#[test]`
 functions rather than one asserting everything at once.
 
 ```rust
@@ -56,6 +56,9 @@ pub enum Role { System, Developer, User, Assistant, Tool }
 // Core synthesises neither (R17).
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// `#[non_exhaustive]` so a provider's per-call opaque payload is additive: Gemini puts its
+/// `thoughtSignature` on the function-call part, and `tau-providers` needs a place for it.
+#[non_exhaustive]
 pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value }
 
 /// One part of a message. `#[non_exhaustive]` so image and document parts — which every provider
@@ -63,7 +66,7 @@ pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Va
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ContentBlock {
-    Text { text: String, signature: Option<String> },
+    Text(String),
     /// Reasoning. `text` is what a consumer may display, which for Responses is a *summary* and
     /// for Anthropic with the default `display` is empty; `signature` is the opaque payload the
     /// provider requires back (Anthropic `signature`, Responses `encrypted_content`/item `id`) and
@@ -215,7 +218,7 @@ A field a role does not use is empty: an empty `Vec` or `None`. Core
 does not reject nonsense combinations (a `Role::User` carrying a `ContentBlock::ToolCall`); an
 adapter that cannot map one says so in its own error.
 
-`signature` is `Option<String>` and opaque because the payloads are base64 strings on the wire
+`Reasoning::signature` is `Option<String>` and opaque because the payloads are base64 strings on the wire
 (Anthropic `signature`, Responses `encrypted_content`) and core must return them bit-identical
 (R23), not because core can validate them — it cannot.
 
@@ -352,8 +355,9 @@ Verify: test
 With `config.max_calls` set to *n* against a provider that always asks for a tool,
 `Err(CoreError::LimitReached { calls: n })` and exactly *n* requests reach the provider; the
 *n* + 1-th is never attempted. The budget counts every call to `Provider::complete`, including the
-final answering call, and `calls` is the configured limit — the value in the `Config` passed to
-`Agent::new`; an R9 test never reloads mid-turn, since R24 owns reload timing. The limit is
+final answering call, and `calls` is the limit the turn was constructed under — the `Config` snapshot
+taken on the turn's first poll (R24), which for a turn that is never reloaded is the value passed to
+`Agent::new`. The limit is
 checked before
 `Provider::complete`, not before dispatch, so the round that exhausts the budget still dispatches
 its tool calls and records them. With `max_calls = 1`, a provider that answers without tool calls
@@ -484,8 +488,7 @@ distinct, which is why R3's duplicate-id case is asserted on the stored `Role::T
 not on the event stream.
 
 A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so its calls
-produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer without
-its `ToolResult` following is a `Storage` failure on that result's append (R15).
+produced no `ToolCall` event at all (R20).
 
 This heading pins several observables — the delta order, `ToolCall`/`ToolResult` pairing, terminal
 `Answer` or one `Err`, the stored-`stop` exception above — and is covered by several `_R19` tests
@@ -535,7 +538,7 @@ R20, and it belongs to pull plus no-spawn: a provider stream that fails while co
 it leaves a partial message (R20), and one the consumer abandoned leaves nothing. A consumer that
 wants an abandoned turn recorded has to finish reading it.
 
-### R22: A turn runs on whichever thread drives it, and core spawns nothing
+### R22: A turn runs on whichever thread drives it
 
 Verify: test
 
@@ -558,8 +561,8 @@ waiver named under Public surface.
 
 Verify: test
 
-A round whose `Completed` message carries a `ContentBlock::Reasoning` (or a `Text` with a
-`signature` set) is appended with those blocks exactly as reported — same `text`, same `signature`,
+A round whose `Completed` message carries a `ContentBlock::Reasoning` is appended with those blocks
+exactly as reported — same `text`, same `signature`,
 same `redacted`, same order — and a second `prompt` on that session sends them back to the provider
 unchanged. The fakes assert this by value: the bytes a provider handed core out of a signature come
 back byte-identical, because core neither rewrites nor drops them. This is the contract Anthropic
@@ -584,7 +587,8 @@ of when a reload lands; the writable program is one `stream.next()`, then `set_c
 A `set_config` landing between the `prompt` call and the first poll *is* seen by the turn, because
 the snapshot is taken on the first poll and not inside `prompt` — `prompt` is a generator whose body
 does not run until it is polled. So a test that wants a turn to start under the old limit reloads
-after the first poll; one that wants it under the new limit reloads before polling at all.
+after the first poll; one that wants it under the new limit reloads before polling at all, and a
+`LimitReached` from that turn reports the new limit (R9).
 
 ## Out of scope
 

@@ -1,90 +1,172 @@
 # Spec review — issue #3
 
-Artifact: `spec.md` at `e8b6ab8` (branch `issue-3`).
-Reviewed adversarially, twice, by an agent that did not write it.
+Artifact: `spec.md` at `20794ad` (branch `issue-3`). 24 requirements, 23 `Verify: test` and one
+`Verify: manual` (R16, that `Agent::new`'s three-argument shape stays).
 
-## Verdict: pass
+## Verdict
 
-Round 1 was a fail: four blockers. Round 2 confirmed each closed, and added two
-clarifications and one more blocker, all now fixed. Nothing open remains.
+**Fail**, on the round that read `20794ad`. One blocker: R9 pinned `CoreError::LimitReached { calls }`
+to the `Config` passed to `Agent::new` while R24 made the turn's first-poll snapshot authoritative, so
+the `_R24` pre-poll test had no determined expected value. Also five wording defects and three nits, each
+verified against the file before being applied, and two of them — the dependency count and a mangled
+sentence — authored by this artifact's own whole-line edits. All eight are fixed; the round that read
+`e8b6ab8` still passes on everything it covered. What the earlier rounds settled and this one did not
+reopen: the requirements are assertable from the document alone, and the two shapes a test author most
+easily gets wrong — when a round's message is recorded, and when a turn's config snapshot is taken —
+each have one definition and one program.
 
-## Blockers and what closed them
+Reviewing happened in passes by agents that did not write the spec, and the author checked every
+finding against the file before applying it. Two artifacts exist (`2b8cc07`, then its rewrite
+`e97954c`) and they record the same review of the streaming revision, not two reviews. Findings
+closed elsewhere are named here by the commit that closed them, because the conversation is not
+evidence and the pass numbering in commit messages ("round-2", "third-pass") does not agree with
+itself.
 
-**B1 — R20 contradicted R2, R3 and R9.** R20 first said a failed round records
-nothing, while R2 said the prompt and every completed round stay. Worse, the
-dispatch rule was keyed on the stream ending "cleanly", which had come to mean
-two different things: a round that reported `Completed` and a stream that
-returned `Ok`. A round ending without `Completed` therefore both dispatched and
-did not.
+## What streaming cost
 
-Closed by naming one gate. `Completed` ends a round; dispatch keys on that same
-report, so a round that fails midway and a stream that stops without one both
-dispatch nothing. "Cleanly" is gone from the file. R20 records the partial as
-one assistant message with `stop == StopReason::Error` and no tool-call block,
-because a replayed call with no matching result is a request every provider
-rejects. R9's recorded `tools` stay consistent for the same reason.
+Streaming was added late, on the human's request, after earlier rounds had passed a non-streaming
+design. It reached the requirements (R19–R24) and the public surface, and it invalidated those
+rounds: `prompt` returns a stream instead of a `String`, so every "returns" phrasing and every
+assertion written against a return value had to become an assertion about stream items.
 
-**B2 — R15 asserted a return value the stream signature does not produce.** `prompt`
-returns a stream, so "yields `Err`" needed to say *where* the error surfaces,
-and the failed-append path needed a readable transcript rather than a pointer to
-R11's empty-read rule, which describes a session never appended to.
+That was the cheap moment. Doing it after acceptance tests exist rewrites every test helper in the
+suite.
 
-**B3 — R23's "core calls no spawn" is not observable.** An acceptance test
-cannot see the absence of a spawn. Moved to rationale; the requirement now pins
-the two properties that follow from it and can be asserted: the provider's
-`complete` and every poll of its stream run on the calling thread (`ThreadId`
-equal for the whole turn), and the returned stream is `Send + 'static`, checked
-at compile time by a helper generic over `S: Stream + Send + 'static`.
+## The record, as far as it goes
 
-**B4 — R19's universals collided with R21 and with R20.** R19 claimed every tool
-call that reaches dispatch gets both events, and that only a `Storage` failure
-orphans a `ToolCall`. A dropped stream emits nothing, and a round without
-`Completed` reaches no dispatch at all. R19 is now scoped to a stream drained to
-its end, and `ToolCall` is emitted at dispatch time, so the ordering follows
-from the single gate rather than from a list of exceptions.
+One review predates the two artifacts: it ran against the non-streaming spec and failed, and its
+findings went into `457aba9`. Two of them were defects in the file rather than disagreements —
+`CoreError` carried no `Display`/`Error` impl for the trait objects R10 returns, and
+`#[derive(Default)]` on a `u32` budget yields 0, which as a default means "call no provider";
+`DEFAULT_MAX_CALLS` and the impls closed both. It is also the pass whose blocker was the invented
+`max_wall_time`.
 
-**B5 (round 2) — R5's stop test fired on a Length round.** The loop stopped when
-"a round leaves no call unanswered", and a `Length` round answers every call by
-rejecting it, so the test said stop where R3 says re-ask. The stop test is now
-that a round asks for no calls at all, and R3's Length paragraph says in its own
-words why the round continues.
+`2b8cc07` and its fuller rewrite `e97954c` record one review of the streaming revision in two
+rounds: the first failed on four blockers (below), the second confirmed each closed and added one
+more, which is the `e97954c` item about R5's stop test firing on a `Length` round — a `Length` round
+answers every call by rejecting it, so the loop would stop where R3 says re-ask. The stop test is now
+that a round asks for no calls at all. That artifact reviewed `e8b6ab8`.
 
-## Should items, resolved
+Six commits sit between `e8b6ab8` and the artifact's own head, and they came out of further review
+passes on the `Config` seam and the reload boundary. Those passes are known only from their commit
+messages ("close round-2 findings", "close third-pass findings"), which number themselves
+inconsistently, so no count is offered here. What they settled is in the spec and is listed under
+Blockers below.
 
-- R2 states appends happen per completed message; the prompt is appended before
-  the first budget check, so `max_calls == 0` records the prompt as the only
-  message and never calls a provider.
-- R1 allows an empty delta concatenation, and `Event::Answer` is emitted after
-  its message is appended, so reading the store on seeing `Answer` finds it.
-- R18's first request was set equal to the previous transcript *plus* the new
-  prompt, inside a clause that excluded the new prompt. Rewritten.
-- R21's "only turn that records nothing" was refuted by its own next paragraph
-  and by R15; now scoped to abandonment, with the never-polled case named as the
-  only abandonment that leaves the transcript empty.
-- R6's note argued the opposite of what makes duplicate names observable; two
-  tools under one name yield two `ToolSpec` entries, one per registration.
-- R22 withdrawn: it read as though core shipped fan-in. `prompt` returning a
-  `BoxStream` is what R23 pins; merging N turns is the consumer's job. The note
-  that neither `Event` nor `CoreError` carries a session id stands as a comment
-  on R23, since `select_all` cannot report which input an item came from.
-- Dependency cost measured, not guessed: streaming adds 7 lockfile entries over
-  the 13-entry baseline, including a second major `syn`, and `futures` with
-  default features costs the same 17 entries as the minimal feature set.
+The `Config` seam itself — `max_calls` moving out of `Agent` into `Config` behind an `RwLock`, with
+no `Default`, added in `a82c566` — was a design change the human asked for, not a review finding, and
+it is what R16 and R24 now pin.
 
-## One defect the review did not raise
+## Blockers raised after streaming, and what closed them
 
-A replacement written without its leading doc-comment marker left prose inside the `rust` block, so
-the public surface was not valid Rust. Markdown lint passes over code fences, so nothing caught it
-until the block was extracted and passed to `cargo check`, which is part of this stage's verification
-from here on.
+**R20 contradicted R2, R3 and R9.** R20 said a failed round records nothing while R2 said the prompt
+and every completed round stay, and the dispatch rule keyed on the stream ending "cleanly", which
+had come to mean both "reported `Completed`" and "returned `Ok`". A round ending without `Completed`
+therefore both dispatched and did not. Closed by naming one gate: `Completed` ends a round, dispatch
+keys on that same report. "Cleanly" is gone from the file.
 
-## Verification performed here
+**R15 asserted a return value the stream signature does not produce.** `prompt` returns a stream, so
+"yields `Err`" had to say where the error surfaces, and the failed-append path needed a readable
+transcript instead of a pointer to R11, which describes a session never appended to.
 
-- 24 requirement headings, 23 `Verify:` lines; the one heading without one is
-  the withdrawn R22, which says so.
-- No broken paragraph endings, no duplicated lines, no doubled conjunctions.
+**"Core calls no spawn" is not observable** (raised against the id then numbered R23, now R22). No
+acceptance test can see the absence of a spawn. Moved to rationale; the requirement now pins the two
+properties that follow from it and can be asserted: the provider's `complete` and every poll of its
+stream run on the calling thread, and the returned stream is `Send + 'static`.
+
+**R19's universals collided with R21 and R20.** R19 claimed every dispatched call gets both events
+and that only a `Storage` failure orphans a `ToolCall`; a dropped stream emits nothing. R19 is scoped
+to a stream drained to its end, and `ToolCall` is emitted at dispatch time, so the ordering follows
+from the single gate rather than a list of exceptions.
+
+**A reload's effect on a running turn admitted two readings with opposite expected call counts**
+(now R24). "Mid-turn" had no definition, so the same sentence allowed a test to set `max_calls`
+before or after the snapshot and expect 8 or 1. Fixed in `3bb6e83`: mid-turn is defined once, as
+after the turn's first poll and before its stream ends, with the program that exercises it — one
+`stream.next()`, then `set_config`, then drain — and `set_config`'s doc comment says the same thing
+instead of the vaguer "from the NEXT prompt".
+
+## One finding that was not in the spec
+
+Pass 1 reported a blocker against "R6 promises `max_wall_time`, default 300s". No such requirement
+existed; the text came from the author's own review brief. The reviewer was right to report that it
+could not find it. Kept here because the failure mode is one a reviewer cannot guard against: a brief
+that asserts things about the artifact invites the reviewer to audit them.
+
+## Claims removed for not being reproducible
+
+Two dependency claims that had been written as measurements were deleted rather than defended.
+
+- `futures` with `default-features = false, features = ["std", "executor"]`: the lockfile counts
+  originally claimed are not reproducible — the delta turns out to depend on which dev-dependencies
+  the baseline already carries. What stands is what was compiled: that pair builds `block_on`,
+  `StreamExt::next`, `stream::select_all` and `future::join_all`, and the `join!`/`select!` macros
+  are what `async-await` adds. The last part matters, because an `_R3` author writing a concurrent
+  tool fake reaches for `join!` and gets `E0433`.
+- "Streaming adds 7 lockfile entries over the 13-entry baseline" is replaced by the tree measured on
+  this toolchain: `tau-core` with its six dependencies resolves to 22 lockfile entries, and carries
+  two major `syn` versions, `2.0.119` through `async-stream-impl` and `3.0.10` through
+  `thiserror-impl`. A single-dependency crate resolves to one entry, so any "adds N" figure is
+  meaningless without naming the baseline; the tree is stated instead.
+
+Two other over-claims were narrowed on the way: R11's empty-read rule is a contract on
+`SessionStore` that this test asserts through the only implementation in scope, `MemoryStore`, and
+R2 states its empty-transcript paths as examples rather than an exhaustive list.
+
+## A line the spec carries that this branch disproved
+
+The waiver under Public surface says requirement "ids never renumber". That is true prospectively —
+tests match on the id, so after the acceptance suite exists an id is fixed forever — but this branch
+renumbered once: pass 3 withdrew an R22 (fan-in, written as though core shipped it), and dropping
+that heading in `6cc93fc` pulled R23–R25 down a place. It was free only because no test referenced
+an id yet. The line now says so where it is written.
+
+## A finding fixed differently than prescribed
+
+R20's `ContentBlock::Text(t)` was reported as E0423 against a named-field variant, and the prescribed
+fix was to spell the literal `Text { text: t, signature: None }`. The field was deleted instead. No
+requirement tests a signed text block — R23's parenthetical was its only mention — and the two
+round-trip payloads that must survive untouched, Anthropic `thinking.signature` and Responses
+`encrypted_content`, both describe reasoning, so they live on `Reasoning`. Gemini attaches its
+`thoughtSignature` to the function-call part, which is `ToolCall`, and `Text` was the one variant with
+a field nothing used while the variant that genuinely needs an opaque slot had none. So the named-field
+shape on `Text` encoded a guess about a provider's wire format, which is adapter work. `Text(String)`
+makes R20's original literal correct as written, and `ToolCall` gained `#[non_exhaustive]` so a real
+payload there is additive when `tau-providers` exists.
+
+## Verification performed
+
+- 24 headings, each with exactly one `Verify:` line; ids contiguous R1–R24, no gaps, no withdrawn
+  heading. Every `R<n>` reference resolves to a heading whose subject matches.
 - `mise run lint:md` clean.
-- The public-surface block extracted and compiled clean.
-- Each requirement whose behaviour was in question was prototyped in a scratch
-  crate on this toolchain, including drop-cancellation, `Send + 'static`, thread
-  identity, fan-in across heterogeneous providers, and `max_calls == 0`.
+The public-surface block extracted from the markdown and compiled, with one substitution: the bodyless
+`pub fn prompt` in its inherent `impl` gets `{ unimplemented!() }`, which rustc otherwise rejects as
+"associated function in `impl` without body". Stating it matters — an earlier version of this artifact
+claimed the block compiled verbatim and did not, so the gate certified nothing until the substitution
+was named. Re-verified at this head: extraction plus that one substitution is `cargo check` clean
+(warnings only), and this is the gate the skeleton is built against. This caught what lint cannot: a
+replacement once left prose inside the `rust` block, and rumdl does not read fences. Extraction and
+`cargo check` are part of this stage from that point on.
+- Behaviour that was in question was prototyped in a scratch crate on this toolchain rather than
+  argued: drop-cancellation, `Send + 'static`, thread identity across a turn, `max_calls == 0`
+  recording the prompt, the two `PoisonError::into_inner` recoveries, and the `futures` feature set
+  above.
+- Fan-in was prototyped and then deliberately left out of the requirements. `prompt` returning a
+  `BoxStream` is what makes a consumer able to merge turns; merging several turns is not a
+  requirement of this issue.
+
+## Failure modes seen writing this
+
+Both worth naming because they recurred.
+
+**Whole-line edits written from a fragment.** `replace` overwrites the whole line, so a replacement
+written as the tail of a sentence silently deleted the row's leading `| tool dispatch |` and orphaned
+`proof:` mid-paragraph. Caught twice by reading the diff line by line, and repaired from `git show
+HEAD` both times. Any markdown table row must be written whole.
+
+**A repair that reintroduces the defect, and a review summary that outruns its own record.** The
+R24 fix above stated its consequence in a way that, under first-poll semantics, set the *new* limit
+for a test that wanted the old one; a fix to a wording-level contradiction needs the same adversarial
+read as the sentence it replaced. The same holds for this artifact: an earlier draft of it numbered
+review passes it had never witnessed and placed round-1 fixes in round 4. Every claim about process
+here is keyed to a commit or to the previous artifact because the conversation is not evidence.
