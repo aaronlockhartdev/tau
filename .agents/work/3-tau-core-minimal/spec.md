@@ -333,8 +333,8 @@ proof: its `messages` for an unseen id returns an empty `Vec`.
 
 There is no `create`. A session exists once a message is appended to it, and a `create` would have
 nothing to record: core's `SessionStore` has no session metadata — no identity beyond the id string,
-no parent link, nothing to write down. That is precisely what makes a create call worth having, and
-it is issue #6's subject, not this one's.
+no parent link, nothing to write down. That is what makes a create call worthless at this layer,
+which is why one belongs to issue #6 rather than here.
 
 ### R12: Sessions in one store are isolated
 
@@ -446,7 +446,7 @@ the consumer are not re-emitted, and this is one message, not one per delta (R2)
 
 Nothing is dispatched from a failed round: a round that yielded `ProviderEvent::ToolCall` before its
 `Err` records no tool result, and none of its calls appear as `Event::ToolCall` (R19), because
-dispatch waits for the round to end cleanly (R2). Rounds completed before it keep their messages.
+dispatch waits for the round to end cleanly, per the tool-arguments decision above
 
 ### R21: A turn makes no progress until it is read, and stops when abandoned
 
@@ -502,7 +502,7 @@ back byte-identical, because core neither rewrites nor drops them. This is the c
 enforces with a 400 on an altered thinking signature and Responses relies on for stateless
 multi-turn continuity; core cannot recompute either, so it must not touch them.
 
-Core never invents one. A round reported without reasoning blocks records no reasoning block, and
+Core never invents such a block.
 `Event::Thinking` forwarding does not create stored text: only what `Completed` carried is recorded
 (R2).
 
