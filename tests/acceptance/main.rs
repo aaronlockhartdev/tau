@@ -5,7 +5,13 @@
 // name is never compiled, and its absence produces no error, no warning, and a green
 // `mise run test` — the silent pass this file exists to prevent. So every test-author
 // adds its file here, and the guard below catches a forgotten line.
-#![allow(non_snake_case)] // R-id suffixes: `test_..._R1` is the house naming rule.
+// R-id suffixes: `test_..._R1` is the house naming rule, and a requirement id is an acronym.
+// `allow` rather than `expect`: whether this fires depends on which test files sit beside this one,
+// so an unfulfilled expectation would be a false alarm on a tree whose tests are all snake_case.
+#![allow(
+    non_snake_case,
+    reason = "test names end in the requirement id, e.g. `prompt_answers_R1`"
+)]
 
 /// Every `.rs` file beside this one must be declared above, or cargo silently skips it.
 /// Lives here rather than in a module file because an undeclared module file cannot
