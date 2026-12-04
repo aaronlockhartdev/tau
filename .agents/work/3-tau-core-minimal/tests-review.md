@@ -1,14 +1,15 @@
 # Tests review — issue #3
 
 Reviewer: `test-reviewer`, run against the working tree at `4d3da17` (branch `issue-3`). Inputs:
-`spec.md` at that commit, `acceptance.md`, and `tests/acceptance/` — which is **uncommitted** at this
-point (11 files, `main.rs` modified, ten untracked). 59 id-bearing `#[test]` fns across 10 suites
+`spec.md` at that commit, `acceptance.md`, and `tests/acceptance/` — uncommitted at round 1, so
+round 2 re-ran against the tree pinned at `02c56d1`. 59 id-bearing `#[test]` fns across 10 suites
 plus `util.rs`.
 
 ## Verdict
 
-**Fail.** Two blockers, both derived from source and both measured, not read off the artifact. The
-`acceptance` stage does not advance.
+**Fail** at round 1, reading the tree at `4d3da17`; **pass** at round 2, reading the commit `02c56d1`
+that carries the fixes. The stage advances on round 2. The sections below narrate the rounds in order,
+so the verdict and blockers under round 1 describe the tree before the fixes landed.
 
 ## Method, because the stage's gate is "coverage derived not claimed"
 
@@ -34,7 +35,7 @@ deltas instead of reported blocks, off-by-one and mis-reported `calls`, per-delt
 returned in completion order, executing a `Length` round's calls, and shortening `no such tool: <name>`.
 Both blockers below are mutation-derived too.
 
-## Blockers
+## Round 1 blockers
 
 **B1 — R5 is unsatisfiable as written.** `loop_control.rs:51-54` asserts
 `requests[1].messages == transcript(&agent, SESSION)`, but that read happens *after the drain*, so it
@@ -60,7 +61,7 @@ supplied` and `E0599 no associated function or constant named `default` found fo
 so a dependency-resolution error cannot masquerade as either, which is the failure mode the spec's
 empty-`[workspace]` requirement exists to prevent.
 
-## Should-items — real gaps, not blocking this stage
+## Round 1 should-items — deferred, not folded into the fix round
 
 **S1 — R3/R19's joint "dispatched together" claim is unobserved.** Every concurrency fixture
 (`util.rs:640-720`) completes by poll 2 and never blocks on core, so a `for` loop awaiting each call in
@@ -91,11 +92,60 @@ consume. 19 of 20 `CompletionRequest.messages` comparisons are against literals 
 B1. The poisoned-lock recipes really poison, and `threads.rs:134` is a clean `Send + 'static` compile
 failure against the surface, which is what R25's recipe expects.
 
+## Round 2 — pass
+
+Run at `02c56d1` by a fresh reviewer rather than a resume of the first, and asked to re-derive rather
+than audit the fix author's evidence tables. Its scratch mirror (`/tmp/rev3`) built `tau-core` from the
+spec's surface block and copied the suite in byte-for-byte, so the driver is the reviewer's, not the
+author's.
+
+**B1 closed, measured.** The `_R5` test is green against that driver. Four mutations, each killed by
+the assertion belonging to the requirement it breaks rather than by a compile or fixture error: a stale
+snapshot (store read once and reused) fails the request-time comparison with the assistant round and
+tool result missing from the left; `messages: []` fails at request 1; appending before `complete` fails
+with the fourth message appearing only on the witness side; and the joint case — fixture reads empty
+*and* core sends empty — still fails on content, at the 3-message literal. That last one is what makes
+the witness non-self-feeding: an empty-equals-empty pass is impossible. Deadlock-independence was
+re-measured without the author's `/tmp` file, holding the store behind an outer `Mutex` across an
+`await` and reading through `StoreView` (succeeds) against a `try_lock` counterfactual (blocked).
+
+One correction to how the ordering guard should be read: `index` comes from the fake's own counter, so
+that assertion certifies the *fixture* fires once per `complete`, not that core called once. Core's call
+count is pinned separately by `requests.len() == 2`. Both hold; they just don't prove the same thing.
+
+**B2 closed, measured.** `cargo metadata` in this worktree confirms the acceptance target's package
+manifest *is* the workspace root, so the join lands where the spec puts the crate. Green in the mirror,
+still green with `[workspace] members = ["crates/tau-core"]` added (the fixtures' empty `[workspace]`
+tables hold), and fails naming the path and `TAU_CORE_PATH` when the crate is removed. The negatives
+stay distinct, and a bad dependency path exits 101 with `failed to load manifest for dependency`, which
+contains neither `E0061` nor `E0599` — so a resolution failure cannot impersonate an R16 result.
+
+**Coverage re-derived at round 2**: 26 needed, 26 present, `comm` empty both directions; 59 id-bearing
+tests plus the guard. Zero `Verify: manual`, so no manual verdict is owed. The post-drain read trap was
+swept again and the four other `requests[*].messages` sites compare against literals on single-request
+turns. R26 still discriminates — a sequential driver dispatches both calls and still fails on
+call/result interleaving. Both non-claims still respected; grep for out-of-scope vocabulary
+(`tool_retries|Usage|cancel|deadline|backoff|subagent|mcp`) hits nothing.
+
+**New should-items, none blocking.** SH1: `set_on_request` runs its hook inside the provider-state
+guard, so a hook touching the probe would self-deadlock — move the call out. SH2: S3 only partly
+closed; `set_on_drop`, `FailingStore::recorded`, `read_count`, `Round.calls` still unused, while
+`set_on_request` is now live. SH3: `SharedStore`'s own `SessionStore` contract is untested, so the
+store-level requirements remain asserted only through `MemoryStore` — adjacent to deferred S2.
+
 ## Disposition
 
-Back to `test-author` with B1 and B2 named. Per the loop, the reviewer's findings are not fixed by the
-orchestrator. The two should-items are recorded rather than folded into this round; S1 and S2 are
-pinning gaps worth a pass once the suite is green and can actually be observed failing.
+Round 1 went back to `test-author` with B1 and B2 named; per the loop the orchestrator does not fix a
+reviewer's findings. Both came back fixed and were re-verified independently. The stage advances to
+`stage/tests` and `stage/tests-reviewed`, which is two labels, and that is what `loop:stage` does: it
+only ever adds, never removes. `labels.tsv` says an issue carries exactly one `stage/*` at a time, so
+either the tool or that comment is wrong. It is not this stage's business and nothing in the loop reads
+the earlier ones, so it is left as found and noted here.
 
-Unverified until `crates/tau-core` exists: every assertion in the suite. The mutation controls say the
-assertions discriminate against a stand-in, not against a real implementation.
+Deferred and still open, for a pass once the suite is green and failures can be seen rather than
+inferred: S1 (nothing forces concurrent dispatch rather than sequencing), S2 (transcripts read an
+inherent method no test calls through the trait), SH1, SH2, SH3.
+
+Unverified after both rounds, and this is the standing caveat for `impl`: no assertion in this suite has
+run against a real `tau-core`. Every control here drove a spec-shaped stand-in, so what is established is
+that the assertions discriminate, not that they pass.
