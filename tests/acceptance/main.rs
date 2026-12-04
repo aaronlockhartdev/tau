@@ -7,6 +7,22 @@
 // adds its file here, and the guard below catches a forgotten line.
 #![allow(non_snake_case)] // R-id suffixes: `test_..._R1` is the house naming rule.
 
+// Issue #3, `tau-core` minimal. Fixtures first: every other file is a module of fakes over
+// `tau_core`'s public surface, which does not exist in this tree yet, so the whole target fails to
+// compile until `crates/tau-core` lands. That red is the stage's expected state.
+mod util;
+
+mod blocks;
+mod dispatch;
+mod failures;
+mod loop_control;
+mod poison;
+mod r16_compile;
+mod session;
+mod streams;
+mod threads;
+mod turns;
+
 /// Every `.rs` file beside this one must be declared above, or cargo silently skips it.
 /// Lives here rather than in a module file because an undeclared module file cannot
 /// report its own absence.

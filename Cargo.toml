@@ -10,3 +10,16 @@ publish = false
 # members under crates/ and depend on this package as a library. Members are added
 # by the loop that creates them, not here — a virtual manifest with no members
 # fails every cargo command (verified: exit 101).
+
+# The acceptance harness's own async plumbing, per the design table in
+# `.agents/work/3-tau-core-minimal/spec.md`: the harness declares `futures` and `serde_json` itself
+# rather than reaching through core, so a turn driven here cannot keep compiling after the dependency
+# it really relies on disappears from core. `default-features = false` alone has no `futures::executor`;
+# `executor` is what brings `block_on`, and `StreamExt::next`/`stream::select_all` sit under `std`.
+# `join!`/`select!` would additionally need the `async-await` feature — no test here reaches for them.
+# `tau-core` itself is not listed: it does not exist yet, and a `path` dependency on a missing
+# directory fails every cargo command, including the module-declaration guard below. The impl stage
+# adds `tau-core = { path = "crates/tau-core" }` here, which is what makes `use tau_core::…` resolve.
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+serde_json = "1"
