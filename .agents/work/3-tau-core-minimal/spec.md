@@ -14,11 +14,11 @@ Everything below is testable without a network: the acceptance tests implement `
 | --- | --- | --- |
 | async vs sync | **Async traits.** `Provider` and the turn are `async`; `Agent` stays generic, so an AFIT return type needs no `dyn` shim. | Fan-in (R22) needs a `Stream`, and `Stream` only composes (`select_all`); a callback has no equivalent. Core never spawns (R23), so no executor is chosen here. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on` — no task runtime in the harness. |
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`.** `CoreError` derives `Error`; tool arguments and parameter schemas are `serde_json::Value`. | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` here means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, and `async-stream` writes the turn loop as a generator instead of a hand-rolled state machine over `poll_fn`. Lockfile cost, measured in a scratch crate on this toolchain: 13 entries on the two-dep baseline, 20 with these three, so 7 more — `futures-core`, `futures-util`, `futures-task`, `pin-project-lite`, `async-stream`, `async-stream-impl`, and a second `syn` major alongside `thiserror-impl`'s, since `async-stream-impl` wants 2.x. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` and `futures` with core through `[workspace.dependencies]`, so its `json!` literals are the same type core's fields take and its `block_on` and `select_all` are the same futures the surface names; see the `Value` and `BoxStream` re-exports below. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` and `futures` with core through `[workspace.dependencies]`, so its `json!` literals are the same type core's fields take and its `block_on` and `select_all` are the same futures the surface names; see the `Value` and `BoxStream` re-exports below. `futures` needs `default-features = false, features = ["std", "executor", "async-await"]` — bare `default-features = false` has neither `futures::executor` nor `futures::stream::select_all` — and that set costs the same lockfile as default features. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::max_calls`, defaulting to `DEFAULT_MAX_CALLS` = **8**; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core only takes it as a parameter; `tau-config` owns where it comes from once that crate exists. |
-| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a stream of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator, and fan-in from several providers into one consumer is a stated need. The cost is that pull hands the consumer the turn's progress (R21), so a turn nobody reads makes no progress and records nothing. |
-| tool arguments while streaming | **Assembled before dispatch.** `ToolArgs` reaches core inside `ProviderEvent::ToolCall`, so dispatch waits for the call to complete. | Core cannot invoke a tool whose arguments it has not seen whole. Streaming argument *deltas* is a display concern for a later issue. |
+| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator, and fan-in from several providers into one consumer is a stated need. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress, and one abandoned before its first poll records nothing. |
+| tool arguments while streaming | **Assembled before dispatch.** `ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream ends cleanly, emitting `Event::ToolCall` at that point. | Core cannot invoke a tool whose arguments it has not seen whole. Waiting for the round also means a round that fails midway never showed the consumer a call whose result could not arrive (R19, R20). Streaming argument *deltas* is a display concern for a later issue. |
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
 
 ## Public surface
@@ -56,7 +56,7 @@ pub enum ProviderEvent { Text(String), ToolCall(ToolCall) }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),                        // assistant text delta, forwarded as received
-    ToolCall(ToolCall),                  // the provider asked for this, arguments complete
+    ToolCall(ToolCall),                  // emitted at dispatch, so its arguments are complete
     ToolResult { id: String, content: String }, // what core sent back for that call
     Answer(String),                      // assembled final text, terminal, emitted after its append
 }
@@ -110,9 +110,9 @@ impl<P: Provider, S: SessionStore> Agent<P, S> {
 }
 
 impl<P: Provider + Send + Sync + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
-    /// One user turn, as a stream. Ends with `Answer`, or with one `Err` and nothing after it.
+    /// One user turn, as a stream: no work until first polled, ends with `Answer` or one `Err`.
     pub fn prompt(self: &std::sync::Arc<Self>, session: &str, text: &str)
-        -> impl futures_core::stream::Stream<Item = Result<Event, CoreError>> + Send + 'static;
+        -> BoxStream<'static, Result<Event, CoreError>>;
 }
 ```
 
@@ -130,9 +130,11 @@ implementation's error to report, not a case any requirement here tests.
 
 Verify: test
 
-Draining the stream for that turn yields one or more `Event::Text` deltas whose concatenation is
-the answer's `content`, followed by `Event::Answer` carrying it, the provider is asked exactly once,
-and no registered tool is invoked.
+Draining the stream for that turn yields the `Event::Text` deltas the provider emitted, in order,
+followed by `Event::Answer` carrying their concatenation, which is always the stream's last item
+and may be empty. The provider is asked exactly once and no registered tool is invoked. When
+`Answer` arrives, `messages` for the session already holds that assistant message: core appends
+before emitting, so a consumer that reads the store on seeing `Answer` never races the loop.
 
 ### R2: The session records every message the turn produces, in order
 
@@ -141,13 +143,18 @@ Verify: test
 Against `Agent` configured with `MemoryStore`, the transcript for the session, in append order,
 is: the user prompt; then, for each provider round trip whose answer carried calls, that
 assistant message followed by one `Role::Tool` result per call in call order; then the answering
-assistant message, once, last.
-turn that used no tools records exactly two messages.
+assistant message, once, last. A turn that used no tools records exactly two messages.
 
-Appends are immediate and never rolled back: after the stream ends — with `Answer`, or with
-`Provider`, `Storage`, or `LimitReached` — `messages` holds exactly what was appended up to that
-point, starting with the user prompt — except when that append itself failed, leaving the transcript
-empty. R20 and R21 are the two ways a turn ends without reaching its appends.
+A round's assistant message is appended when that round's provider stream ends without error, and
+its tool results follow as each call is dispatched — so nothing of a round is recorded until the
+round is over, and what is recorded is never rolled back. The user prompt is appended before the
+first budget check, which is why a turn ended by `LimitReached` still records it (R9), and why the
+only turn that records nothing at all is one abandoned before its first poll (R21).
+
+After the stream ends — with `Answer`, or with `Provider`, `Storage`, or `LimitReached` — `messages`
+holds exactly what was appended up to that point. The exception is a failed append itself: a user
+prompt that could not be written leaves the transcript empty. R20 and R21 are the two ways a turn
+ends before reaching its appends.
 
 Deltas are not messages: a streamed answer is stored once, as the assembled `Message`, never one row
 per `Event::Text`.
@@ -206,11 +213,11 @@ Verify: test
 With `max_calls` set to *n* against a provider that always asks for a tool, the stream ends with
 `Err(CoreError::LimitReached { calls: n })` and exactly *n* requests reach the provider; the
 *n* + 1-th is never attempted. The budget counts every call to `Provider::complete`, including the
-final answering call, and `calls` is the configured limit. The round that exhausts the budget still
-dispatches its tool calls and records them: the limit is checked before `Provider::complete`, not
-before dispatch. With `max_calls = 1`, a provider that answers without tool calls on its first
-response succeeds; with `max_calls = 0` no request reaches the provider and the stream ends with
-`LimitReached { calls: 0 }`.
+final answering call, and `calls` is the configured limit. The limit is checked before
+`Provider::complete`, not before dispatch, so the round that exhausts the budget still dispatches
+its tool calls and records them. With `max_calls = 1`, a provider that answers without tool calls
+on its first response succeeds; with `max_calls = 0` no request reaches the provider, the stream
+ends with `LimitReached { calls: 0 }`, and the user prompt is still recorded (R2).
 
 ### R10: A provider failure ends the turn
 
@@ -251,9 +258,11 @@ asked again and the stream reaches `Answer` rather than ending in an error.
 
 Verify: test
 
-A `SessionStore` whose `append` or `messages` returns `Err` makes `prompt` return
-`CoreError::Storage` whose `source()`, `Display`-ed, equals that error text, and no provider call
-follows a failed append.
+A `SessionStore` whose `append` or `messages` returns `Err` makes the stream yield one
+`Err(CoreError::Storage)` whose `source()`, `Display`-ed, equals that error text, and end. No
+provider call follows a failed user-prompt append, and nothing already recorded is removed: a
+failure on a round's assistant append leaves the prompt and earlier rounds, and a failure on a
+tool result's append leaves that round's assistant message too.
 
 ### R16: The default provider-call budget is 8
 
@@ -281,11 +290,14 @@ provider sees the whole conversation.
 
 Verify: test
 
-`prompt` yields `Event` items, and the stream ends either with `Event::Answer` or with exactly one
-`Err`, never both and nothing after the end. Every `ProviderEvent::Text` the provider emits appears
-in order as an `Event::Text` with its text unchanged, and `Event::Answer` carries the concatenation
-of the deltas of the answering round. Each call core dispatches appears as `Event::ToolCall`, with
-its arguments already complete, followed by the `Event::ToolResult` carrying that call's id.
+For a stream drained to its end: the stream ends either with `Event::Answer` or with exactly one
+`Err`, never both and nothing after the end; every `ProviderEvent::Text` the provider emitted
+appears in order as an `Event::Text` with its text unchanged; and `Event::Answer` carries the
+concatenation of the deltas of the answering round. Each call core dispatches appears as
+`Event::ToolCall`, its arguments already complete, followed by the `Event::ToolResult` carrying that
+call's id. A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so
+its calls produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer
+without its `ToolResult` following is a `Storage` failure on that result's append (R15).
 
 ### R20: A provider stream failing mid-turn ends the turn and records nothing for that round
 
@@ -294,34 +306,44 @@ Verify: test
 A `ProviderEvent` stream yielding `Err` after some deltas makes the stream yield one
 `Err(CoreError::Provider)` and end. Deltas already forwarded are not stored, and no message from
 that round — assistant or tool — is appended, so `messages` still ends at the last completed round.
+A round that yielded `ProviderEvent::ToolCall` before its `Err` records no message for that round
+either, and none of its calls appear as `Event::ToolCall` (R19), because dispatch waits for the
+round to end cleanly (R2).
 
-### R21: An abandoned turn stops and records nothing
+### R21: A turn makes no progress until it is read, and stops when abandoned
 
 Verify: test
 
-`prompt` does no work until the returned stream is first polled: dropping it unused appends nothing
-at all, not even the user prompt. Dropping it after some items stops the provider — its stream is
-never polled again — and appends nothing that had not already been appended. A turn therefore makes
-progress only while a consumer reads it; a caller that wants a turn to run unread drives the stream
-to completion on a task of its own.
+`prompt` does no work until the returned stream is first polled, so dropping a stream that was never
+polled appends nothing at all — not even the user prompt. Dropping it after some items stops the
+provider: the provider stream it was holding is dropped (witnessed by a guard it owns) and its poll
+count stops growing, and nothing that had not already been appended is appended. Abandoning
+mid-turn therefore keeps the prompt and any completed rounds (R2); only the never-polled case
+records nothing.
 
 ### R22: Several turns merge into one consumer stream
 
 Verify: test
 
 Two `Agent`s of different provider types, each `prompt`ed, can be merged by the consumer into one
-stream through `futures::stream::select_all` after boxing, and every item of both turns arrives.
-Neither `Event` nor `CoreError` carries a session id, so the consumer tags each stream's items
-itself — for example `stream.map(|e| (session, e))` — before merging.
+stream through `futures::stream::select_all`, and every item of both turns arrives. `prompt` already
+returns `BoxStream`, so no boxing or pinning is needed to build the vector; heterogeneous provider
+types erase to the same stream type. Each turn's own items arrive in that turn's order; interleaving
+between turns is unspecified, so a test asserts per-turn order and the total, not a merged sequence.
+Neither `Event` nor `CoreError` carries a session id — `select_all` cannot report which input an item
+came from — so the consumer tags each stream's items itself, for example `stream.map(|e| (session, e))`,
+before merging.
 
 ### R23: Core never spawns
 
 Verify: test
 
-`tau-core` calls no `spawn`. Driving a turn with `futures::executor::block_on` on the test thread
-runs the provider's `complete` and polls its stream on that same thread, and the stream returned by
-`prompt` is `Send + 'static`, so a consumer can move it to another thread or hand it to a task
-runtime core has never heard of.
+Core never spawns a task, which is what makes the following two observable properties hold: driving a
+turn with `futures::executor::block_on` runs the provider's `complete` and every poll of its stream on
+the calling thread — the `ThreadId` seen inside the provider equals the one in the test, for the whole
+turn — and the stream `prompt` returns is `Send + 'static`, checked at compile time by a helper
+generic over `S: Stream + Send + 'static`, so a consumer can move it to another thread or hand it to a
+task runtime core has never heard of.
 
 ## Out of scope
 
