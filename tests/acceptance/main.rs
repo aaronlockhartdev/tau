@@ -22,6 +22,7 @@ mod blocks;
 mod dispatch;
 mod failures;
 mod loop_control;
+mod ordering;
 mod poison;
 mod r16_compile;
 mod session;
