@@ -119,7 +119,15 @@ fn main() {
     // top of that: three generated fixture crates would each write a `Cargo.lock` belonging to no
     // workspace member into the tree, and a compile scratch does not belong in git at all.
     let root = std::env::temp_dir().join(format!("tau-r16-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    // Clear any scratch a crashed run left behind. Only "there was nothing to clear" is a tolerable
+    // failure: if the directory is there and will not go, the fixtures below would compile against a
+    // mix of what this test wrote and what a previous one left, and the diagnostic would blame R16
+    // for a file nobody named. Loud beats quiet here — a red test with the OS error in it.
+    if let Err(err) = std::fs::remove_dir_all(&root)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("clear fixture root {}: {err}", root.display());
+    }
     std::fs::create_dir_all(&root).expect("create fixture root");
 
     let mut failures = Vec::new();
