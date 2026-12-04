@@ -18,27 +18,28 @@ the one that loses the least information, and the losses are named.
 
 | Decision | Proposal | Why |
 | --- | --- | --- |
-| async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the only shape that composes (`select_all`), and fan-in from several providers into one consumer is a stated need. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
+| async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the shape that composes, which is what a consumer running several turns concurrently needs. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor", "async-await"]`; bare `default-features = false` has neither `futures::executor` nor `futures::stream::select_all`. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Measured here: that pair builds `block_on(async { stream.next().await })` and `select_all` on 12 lockfile entries; adding `async-await` costs 5 more for nothing the harness uses. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
-| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
+| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` ending in `Answer` or exactly one `Err` (R19). | `Stream` is the shape that composes and that a consumer can move between threads (R22); a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
 | message content | **`Vec<ContentBlock>`**, not `String`. | All three providers accept non-text parts in a user message today (Chat Completions `image_url`/`input_audio`/`file`; Responses `input_image`/`input_file`; Anthropic image and document blocks), and an assistant round interleaves text, reasoning, and calls in the order the model produced them. A `String` cannot hold either, and every requirement would have to break to add it later. |
 | reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. |
-| round assembly | **The provider reports the finished round.** The provider stream's terminal item is `ProviderEvent::Completed`, carrying the assistant `Message` to record and its `StopReason`. | Providers already do this — Anthropic sends `message_delta` with `stop_reason`, Responses sends `output_item.done` with the whole item, and the signature above arrives there and nowhere else. So core does not guess a message by concatenating deltas it forwarded; it stores what the provider said it produced. Deltas stay the display path. `pi` is the same: the partial in context is replaced by the final message at `done`. |
+| round assembly | **The provider reports the finished round.** The provider stream's terminal item is `ProviderEvent::Completed`, carrying the assistant `Message` to record, whose `stop` is why the round ended — one field, so a provider cannot report a stop that disagrees with its own message. | Providers already do this — Anthropic sends `message_delta` with `stop_reason`, Responses sends `output_item.done` with the whole item, and the signature above arrives there and nowhere else. So core does not guess a message by concatenating deltas it forwarded; it stores what the provider said it produced. Deltas stay the display path. `pi` is the same: the partial in context is replaced by the final message at `done`. |
 | stop reasons | **One `StopReason` enum, `#[non_exhaustive]`, with an `Other(String)` catch-all.** | Lossless mapping is impossible, so the shape admits it: Chat Completions has `stop`/`length`/`tool_calls`/`content_filter`; Responses has no finish reason at all, only `status` plus `incomplete_details.reason` (`max_output_tokens`/`max_messages`/`content_filter`/`steered`); Anthropic has `end_turn`/`max_tokens`/`stop_sequence`/`tool_use`/`pause_turn`/`refusal`/`model_context_window_exceeded`. `pause_turn`, `model_context_window_exceeded`, `max_messages` and `steered` have no counterpart, and Anthropic's `refusal` is not `content_filter`. A forced five-value mapping would silently rewrite all four. |
 | truncation | **A `Length` round's tool calls are failed, not executed.** | `pi`'s rule, and the reason is in its comment: a cut-off answer may leave every call in it carrying truncated arguments, so running them risks damage the model never asked for. This is why `StopReason` is on the recorded message and not only on the consumer's stream. |
 | partial answers | **A round whose provider stream failed mid-way keeps what arrived**, recorded as an assistant message with `stop = Error`. | `pi` pushes the message unconditionally and only then inspects `stopReason` (`agent-loop.js:147-157`), so an aborted or errored partial with its streamed text enters the transcript. Throwing away model output that a later turn could recover from is the worse default. |
 | append unit | **One append per completed message.** Never one per delta. | `pi` persists on `message_end` only. Deltas are display; the store holds messages. |
-| tool dispatch | **Parallel by default, results in the model's call order.** | `pi`'s default (`agent-loop.js:414-464`): every call in a round starts, they run concurrently, and the results are then returned in the order the model asked for them, not the order they finished. Verified on this toolchain that `join_all` over `Arc<dyn Tool>` futures overlaps while staying inside one task, so this holds alongside R22 (core never spawns). |
-`ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream reports `Completed`, emitting `Event::ToolCall` at that point.
+| tool dispatch | **Parallel by default, results in the model's call order.** | `pi`'s default (`agent-loop.js:414-464`): every call in a round starts, they run concurrently, and the results are then returned in the order the model asked for them, not the order they finished. Verified on this toolchain that `join_all` over `Arc<dyn Tool>` futures overlaps while staying inside one task, so this holds alongside R22 (core never spawns). `ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream reports `Completed`, emitting `Event::ToolCall` at that point. |
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
 
 ## Public surface
 
 The shape the requirements below are asserted through. Names may change; the observable behaviour
-may not.
+may not. One requirement id may be covered by more than one test — the harness matches on the id, so a
+requirement that pins several observables (R3, R19, R22) is expected to yield several `#[test]`
+functions rather than one asserting everything at once.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +177,7 @@ pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
     pub store: std::sync::Mutex<S>,               // interior-mutable: prompt streams, so it takes &self
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
-    pub config: std::sync::RwLock<Config>,  // read once at the start of each prompt (R24)
+    pub config: std::sync::RwLock<Config>,  // copied once, on the turn's first poll (R21, R24)
 }
 
 impl<P: Provider, S: SessionStore> Agent<P, S> {
@@ -249,9 +250,10 @@ recorded once, as the `Message` the provider reported in `Completed`, never one 
 has no `Completed`, so core builds its one assistant message from what had arrived (R20).
 
 The user prompt is appended before the first budget check, which is why a turn ended by
-The user prompt is appended before the first budget check, which is why a turn ended by
 `LimitReached` still records it (R9), and why an abandoned turn that was never polled (R21) and a
-turn whose user-prompt append failed (R15) are the only two turns that leave the transcript empty.
+a turn whose user-prompt append failed (R15), and a turn whose start-of-turn `messages` read failed
+(R15) are the ways a transcript ends up empty; each is asserted where it is defined, and no
+requirement here claims that list is exhaustive.
 
 After the stream ends — with `Answer`, or with `Provider`, `Storage`, or `LimitReached` — `messages`
 holds exactly what was appended up to that point. The exception is a failed append itself: a user
@@ -302,6 +304,8 @@ Verify: test
 
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
+moment — nothing added, nothing dropped — so the second request holds the prompt, the first round's
+assistant message, and its `Role::Tool` results, in that order.
 The loop stops when a round reports no tool calls at all; a call that a round produced is answered —
 executed, rejected for `Length`, or naming no tool — so a truncated round continues. The test is
 structural, not the stop reason: only the presence of `ContentBlock::ToolCall` in a round's
@@ -314,7 +318,9 @@ structural, not the stop reason: only the presence of `ContentBlock::ToolCall` i
 Verify: test
 
 Each request's `tools` carries the `ToolSpec` of every tool registered on the agent, in
-registration order. Registering two tools under one name yields two `ToolSpec` entries, one per
+registration order, where registering means pushing onto `Agent::tools` before the agent goes into its
+`Arc` — the `Vec` order *is* registration order, and there is no `register` method to reach for.
+Registering two tools under one name yields two `ToolSpec` entries, one per
 registration; the entries are told apart by the other fields they carry.
 
 ### R7: A call naming no registered tool is answered with an error
@@ -359,10 +365,11 @@ round never began, so nothing arrived to record.
 
 Verify: test
 
-Reading a session id that was never appended to returns an empty list and is not an error — this is
-required of every `SessionStore`, because the first prompt on a session is always an id the store
-has not seen, and an error there would make first use impossible. `MemoryStore` is the in-process
-proof: its `messages` for an unseen id returns an empty `Vec`.
+Reading a session id that was never appended to returns an empty list and is not an error. The reason is
+a contract on `SessionStore` — the first prompt on a session is always an id the store has not seen,
+and an error there would make first use impossible — but the only implementation in scope is
+`MemoryStore`, and this test asserts it through that implementation: its `messages` for an unseen id
+returns an empty `Vec`. A later backend inherits the obligation without inheriting this test.
 
 There is no `create`. A session exists once a message is appended to it, and a `create` would have
 nothing to record: core's `SessionStore` has no session metadata — no identity beyond the id string,
@@ -450,7 +457,10 @@ For a stream drained to its end: it ends either with `Event::Answer` or with exa
 never both and nothing after the end; every `ProviderEvent::Text` the provider emitted appears in
 order as an `Event::Text` with its text unchanged, and every `ProviderEvent::Thinking` appears in
 order as an `Event::Thinking` with its text unchanged; `Event::Answer` carries the text and the
-`stop` of the message the answering round reported, or `StopReason::EndTurn` when it reported none.
+`stop` of the message the answering round reported, or `StopReason::EndTurn` when it reported none. That
+substitution belongs to the event alone: the stored message keeps `stop: None` as reported (R2 records
+it unchanged), so an `_R2` assertion on the stored message and an `_R19` assertion on the event
+legitimately disagree about that one field and neither is wrong.
 Core stops polling a provider stream at its `Completed`, and treats a stream that ends without one as
 a failed round, so a provider cannot end a round by returning `Ok(None)`. Dispatch keys on the same
 report, so nothing runs from such a round either. It has no provider error behind it, so core authors
@@ -522,12 +532,8 @@ turn with `futures::executor::block_on` runs the provider's `complete` and every
 the calling thread — the `ThreadId` seen inside the provider equals the one in the test, for the whole
 turn — and the stream `prompt` returns is `Send + 'static`, checked at compile time by a helper
 generic over `S: Stream + Send + 'static`, so a consumer can move it to another thread or hand it to a
-task runtime core has never heard of. That `Send + 'static'` bound is also what lets a consumer merge
-turns on its own: `prompt` returns a boxed stream, so several sessions' streams go into one
-`select_all` without the consumer re-boxing anything. Core ships no fan-in — merging N streams into
-one consumer is N streams as the feature — and neither `Event` nor `CoreError` carries a session id,
-so a consumer that needs provenance tags items itself (`stream.map(|e| (session, e))`); `select_all`
-cannot report which input an item came from.
+task runtime core has never heard of. Both are asserted for one turn's stream; merging several turns is
+not a requirement of this issue, so nothing in a test for this id should reach for `select_all`.
 
 A round's concurrent tool dispatch (R3) is the same task polling several futures, not a task per
 tool, so it does not contradict this.
@@ -552,12 +558,16 @@ recorded (R2).
 
 Verify: test
 
-`prompt` reads `config` once, at the start of the turn, and uses that snapshot for its whole life.
+`prompt` copies `config` out of its `RwLock` once, on the turn's first poll (R21: a turn does no work
+until its stream is polled, and copying is no work), and uses that snapshot for the turn's whole life.
 Calling `set_config` after a turn's stream has begun does not change the running turn: a turn
 started with `max_calls = 8` still ends after 8 provider calls if `set_config(Config::new(1))`
 lands mid-turn, and only a *later* `prompt` sees the new value. This is what keeps R9's "limit
 reached after *n* calls" deterministic regardless of when a reload lands. A turn never begun (a
-stream never polled) reads the config current when it is first polled.
+stream never polled) reads the config current when it is first polled, and a `set_config` landing
+between the `prompt` call and that first poll is therefore seen by the turn. The snapshot is taken on
+the first poll and not inside `prompt` because `prompt` is a generator whose body does not run until
+it is polled; a test that wants a turn to start under the old limit must reload before the first poll.
 
 ## Out of scope
 
@@ -583,8 +593,11 @@ derived replay view (issue #6), and any crate other than
 reference, and the store lock is never held across an `await` — a guard that outlives one makes the
 turn's future not `Send`. `prompt` copies the `Config` out of its `RwLock` for the same reason:
 a read guard held for a turn's life would span `complete().await` and break R22's `Send` bound.
-Neither lock is poisoned into a turn: `prompt` recovers the inner value from a poisoned config,
-so an unrelated panic elsewhere cannot make a turn stop yielding `Answer` or one `Err` (R19).
+Neither lock is poisoned into a turn: `prompt` recovers the inner value from a poisoned `RwLock` read or
+a poisoned store `Mutex`, via `PoisonError::into_inner`. That is safe here because every store call is
+short — taken and released inside one `await`-free span, so a panic cannot strand a half-written
+append — and the alternative, surfacing it as `CoreError::Storage`, would turn an unrelated panic
+elsewhere into a turn that stops yielding `Answer` or one `Err` (R19) with no fault in the turn.
 Nothing here claims more than that: `prompt` calls are serialised only to the extent of each
 individual store operation, and running two turns on one `Agent` concurrently is not
 a requirement of this issue.
