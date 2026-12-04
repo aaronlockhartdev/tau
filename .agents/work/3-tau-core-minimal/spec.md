@@ -22,7 +22,7 @@ the one that loses the least information, and the losses are named.
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
 | crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified here by compilation: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
-| loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
+| loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries, meaning the turn's first poll (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
 | streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` ending in `Answer` or exactly one `Err` (R19). | `Stream` is the shape that composes and that a consumer can move between threads (R22); a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
 | message content | **`Vec<ContentBlock>`**, not `String`. | All three providers accept non-text parts in a user message today (Chat Completions `image_url`/`input_audio`/`file`; Responses `input_image`/`input_file`; Anthropic image and document blocks), and an assistant round interleaves text, reasoning, and calls in the order the model produced them. A `String` cannot hold either, and every requirement would have to break to add it later. |
 | reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. |
@@ -291,6 +291,10 @@ the model can see the calls were rejected rather than performed. `Event::ToolCal
 `Event::ToolResult` are still emitted per call (R19). The round still asked for calls, so R5's stop
 condition does not fire and the loop re-asks.
 
+This heading pins several observables — name matching, the concurrency witness, append order, the
+`Length` rejection, duplicate ids — and is covered by several `_R3` tests rather than one, per the
+waiver named under Public surface.
+
 ### R4: A tool result answers the call it came from
 
 Verify: test
@@ -481,6 +485,10 @@ A turn that ends in `Err` ends at that `Err`: a round that failed dispatched not
 produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer without
 its `ToolResult` following is a `Storage` failure on that result's append (R15).
 
+This heading pins several observables — the delta order, `ToolCall`/`ToolResult` pairing, terminal
+`Answer` or one `Err`, the stored-`stop` exception above — and is covered by several `_R19` tests
+rather than one, per the waiver named under Public surface.
+
 ### R20: A provider stream failing mid-round keeps what arrived and dispatches nothing
 
 Verify: test
@@ -539,6 +547,10 @@ not a requirement of this issue, so nothing in a test for this id should reach f
 
 A round's concurrent tool dispatch (R3) is the same task polling several futures, not a task per
 tool, so it does not contradict this.
+
+This heading pins two observables — thread identity across a whole turn, and the `Send + 'static`
+bound on the returned stream — and is covered by several `_R22` tests rather than one, per the
+waiver named under Public surface.
 
 ### R23: Provider-reported blocks are stored and replayed untouched
 
