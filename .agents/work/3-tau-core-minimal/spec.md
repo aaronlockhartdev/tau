@@ -76,8 +76,8 @@ pub enum StopReason {
     ToolUse,
     /// Cut off by an output limit: its tool calls are not executed (R3).
     Length,
-    /// A round that ended in failure, with no answer reported: the stream yielded `Err`, or
-ended without a `Completed` (R20). The only failure variant core sets itself.
+    /// A round that ended in failure, with no answer reported: the stream yielded `Err`, or it
+    /// ended without a `Completed` (R20). The only failure variant core sets itself.
     Error,
     /// Anything a provider reports that has no variant here, verbatim.
     Other(String),
