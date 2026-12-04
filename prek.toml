@@ -47,6 +47,18 @@ entry = "commitlint lint --message"
 stages = ["commit-msg"]
 pass_filenames = true
 
+# A trailer commitlint cannot forbid, so it gets its own hook; see the script for why.
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "no-coauthor"
+name = "no co-author trailer"
+language = "system"
+entry = "scripts/no-coauthor.sh"
+stages = ["commit-msg"]
+pass_filenames = true
+
 # Secrets. --pre-commit --staged scans the staged diff only, which is the correct
 # pre-commit scope and the only mode worth running here (history scans are far slower).
 [[repos.hooks]]
