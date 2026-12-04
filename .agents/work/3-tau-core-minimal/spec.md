@@ -20,7 +20,7 @@ the one that loses the least information, and the losses are named.
 | --- | --- | --- |
 | async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the shape that composes, which is what a consumer running several turns concurrently needs. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above. The surface block compiles with `thiserror`, `serde_json`, `futures-core`, and `async-trait` only; `futures-util` and `async-stream` first get exercised by the turn loop under `unimplemented!()`, so they are chosen here and verified at `impl`, not by the gate below. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` — that is a harness tool, and a harness that picked it up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified here by compilation: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` — that is a harness tool, and a harness that picked it up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified by compilation in a scratch crate outside this tree, since no repo target compiles against this surface until the impl stage: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries, meaning the turn's first poll (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
 | streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` ending in `Answer` or exactly one `Err` (R19). | `Stream` is the shape that composes and that a consumer can move between threads (R22); a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
@@ -143,6 +143,9 @@ pub trait Tool: Send + Sync {
 }
 
 pub trait SessionStore {
+    /// `Err` leaves the session exactly as it was: no message appended, none altered. Core relies on
+    /// this — it has no rollback — so a result whose append failed is absent from `messages` and from
+    /// the event stream alike (R19). A fake that pushes then returns `Err` breaks R19 for the wrong reason.
     fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError>;
     fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError>;
 }
@@ -303,8 +306,10 @@ Core does not deduplicate ids: two calls sharing an id yield two results carryin
 
 If the `Completed` message's `stop` is `Length`, none of that round's calls are executed and each
 gets one `Role::Tool` result whose content is exactly `truncated answer: tool call not executed`, so
-the model can see the calls were rejected rather than performed. `Event::ToolCall` and
-`Event::ToolResult` are still emitted per call (R19). The round still asked for calls, so R5's stop
+the model can see the calls were rejected rather than performed. That text wins over R7's: a `Length`
+round naming a tool that is not registered carries `truncated answer: tool call not executed`, because
+the name was never looked up — execution, and so lookup, is what truncation skips.
+`Event::ToolCall` and `Event::ToolResult` are still emitted per call (R19). The round still asked for calls, so R5's stop
 condition does not fire and the loop re-asks.
 
 This heading pins several observables — name matching, the concurrency witness, append order, the
@@ -350,7 +355,9 @@ registration; the entries are told apart by the other fields they carry.
 Verify: test
 
 No registered tool is invoked for the name, and the provider receives a `Role::Tool` result for
-that call id whose content is exactly `no such tool: <name>`.
+that call id whose content is exactly `no such tool: <name>`. This is the text only when the round was
+not truncated; a `stop` of `Length` carries R3's text for the same call, and the test distinguishes
+them by the `Completed` message's `stop`, which the fake supplies.
 
 ### R8: A failing tool is answered with its error text
 
@@ -435,21 +442,29 @@ test can still read back what was recorded and see exactly that.
 
 Verify: test
 
-`Agent::new` takes a `Config` whose `new` names `max_calls`: `Config` has no `Default`, and core
-ships no constructor shorter than three arguments. `DEFAULT_MAX_CALLS` exists for a caller to
-pass and nothing further is claimed of it; R9 covers behaviour at any named limit.
+`Agent::new` takes a `Config` whose `new` names `max_calls`, and `Config` has no `Default`.
+`DEFAULT_MAX_CALLS` exists for a caller to pass and nothing further is claimed of it; R9 covers
+behaviour at any named limit.
 
-All three are compile facts, and a compile fact is decidable: one `_R16` test compiles three small
-consumer programs against `tau-core` and asserts exit status — a positive control that must build
-(three-argument `Agent::new` with `Config::new(DEFAULT_MAX_CALLS)`) proves the fixtures and the
-toolchain are wired, then `Config::default()` and a two-argument `Agent::new` must each fail to
-build. No `trybuild`: `std::process::Command` running `cargo check --manifest-path` on a fixture
+Both are compile facts about named items in the API, and those are decidable. That is the whole claim:
+the fixture decides *these two names*. It cannot decide the wider promise that core invents no
+budget-free way to build an agent at all — a hypothetical `Agent::with_defaults(provider, store)` would
+defeat that promise and leave every fixture below in its expected state. The wider promise is therefore
+a constraint on the implementation, checked at `impl` review, not an observable.
+
+One `_R16` test compiles three small consumer programs against `tau-core` and asserts exit status —
+a positive control that must build (three-argument `Agent::new` with
+`Config::new(DEFAULT_MAX_CALLS)`) proves the fixtures and the toolchain are wired, then
+`Config::default()` and a two-argument `Agent::new` must each fail to build.
+No `trybuild`: `std::process::Command` running `cargo check --manifest-path` on a fixture
 crate. Each fixture manifest carries an empty `[workspace]` table: verified on this toolchain that a
 non-member nested inside a workspace fails *either* way with exit 101 — "current package believes it's
 in a workspace when it's not" — which would fail the positive control for a reason unrelated to R16 and
 read as a passing negative. One test rather than three, because each invocation is a fresh compile. The
-negative's expected diagnostic is E0061, `this function takes 3 arguments but 2 arguments were
-supplied`.
+negatives have distinct expected diagnostics, both measured on this toolchain: the arity fixture
+fails with E0061, `this function takes 3 arguments but 2 arguments were supplied`, and the
+`Config::default()` fixture with E0599, whose message reports no associated function or constant
+named "default" found for the struct.
 
 The judgement the positive control leaves a human is that these are the intended paths: `Agent`'s
 fields are `pub`, so a caller can overwrite `config` after construction, and this requirement claims
@@ -461,8 +476,12 @@ change takes effect).
 Verify: test
 
 Nothing core appends writes `Role::System` or `Role::Developer`: a turn that uses tools leaves every
-recorded message `User`, `Assistant`, or `Tool`. Core's first request for a session holds the user
-prompt and nothing else. System-prompt management belongs to a later issue.
+recorded message `User`, `Assistant`, or `Tool`. On a session with no stored history, the provider's
+first request for it holds the user prompt and nothing else — the assertion is that no standing
+instruction was synthesised, not that no stored history is replayed: a session that already holds
+messages is sent exactly what R5 says it is sent, history included, so a test that seeded or ran a
+prior turn asserts the absence of `Role::System` and `Role::Developer` and not the message count.
+System-prompt management belongs to a later issue.
 
 ### R18: A second turn on an append-log session replays the stored history
 
@@ -506,10 +525,13 @@ so an event stream never shows a result for a call it has not shown. Orphans are
 tail, and only from a `Storage` failure on a result's append: every call in a round is announced before
 its first result, above, and results are then appended and emitted in call order one at a
 time, so a failed append ends the turn there and every call from that one onward is a `ToolCall` with no
-`ToolResult` following it, while only results whose appends succeeded are stored and emitted (R15). Each
-result carries its call's
-id, and an unknown name carries R7's text. That pairing is observable only while a round's ids are
-distinct, which is why R3's duplicate-id case is asserted on the stored `Role::Tool` messages and
+`ToolResult` following it, while only results whose appends succeeded are stored and emitted (R15). That
+agreement between transcript and stream holds because `SessionStore::append` promises an `Err` leaves
+the session unchanged; a fake that mutates then fails would show a result in the store with no event.
+Each result carries its call's
+id, and an unknown name carries R7's text unless the round was truncated, which carries R3's (R7).
+That pairing is observable only while a round's ids are distinct, which is why R3's duplicate-id case
+is asserted on the stored `Role::Tool` messages and
 not on the event stream.
 
 A turn that ends in `Err` ends at that `Err`: a provider stream that failed before its `Completed` dispatched nothing (R20), so its calls
@@ -668,8 +690,13 @@ Poisoning either public lock — `Agent::store` or `Agent::config` — without c
 leaves a later `prompt` yielding what it would have yielded otherwise: the turn's items, then `Answer`
 or exactly one `Err`. Not a panic, and not a third terminal outcome.
 
-Poison by taking the lock in a thread that panics while holding it, then joining that thread; the value
-behind the guard is the one the test wrote, so recovery is observed through what the turn yields rather
-than by reading a guard. An implementation that `unwrap()`ed either lock panics here, which is the
-failure this asserts. The reason the recovery is safe is the design note in Out of scope: every store
-call is taken and released inside one `await`-free span.
+Poison it the way that actually poisons, which differs per lock and is what makes the test writable:
+for `Agent::config` panic while holding the **write** guard, and for `Agent::store` the `Mutex` guard.
+A panicking *read* guard does not poison an `RwLock` — measured on this toolchain — so a recipe that
+poisoned `config` through `read()` would find an unpoisoned lock, pass against an implementation that
+`unwrap()`s, and prove nothing. A lock poisoned by a writer does fail a later `read()`, which is the
+state the turn must survive. Join the thread expecting `Err`, then drive a turn that is known to
+succeed against the same `Agent` and assert it yields its items and its terminal `Answer`: recovery is
+observed through what the turn yields, never by reading a guard. The fixture must not change what the
+lock guards, so the turn's expected outcome is the one from before the poison; an implementation that
+`unwrap()`s panics instead, which is the failure this asserts.

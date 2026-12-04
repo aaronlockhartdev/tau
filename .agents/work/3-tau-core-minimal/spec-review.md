@@ -165,6 +165,10 @@ Neither is visible from inside the crate. The gate is now two-stage: the surface
 then a second crate that depends on it as a dev-dependency and does what a `_R3`/`_R19` test must —
 implement `Provider` and `Tool`, build a `ToolCall` and a four-field `Message`, call `Agent::new` with
 `MemoryStore`, and drive the stream with `StreamExt::next`. That consumer build is what caught both.
+Both stages ran in a scratch crate under `/tmp`, not in this tree; nothing in the repository has been
+compiled against this surface yet, and the harness body's own assertions are type-checked but not run,
+so they evidence constructibility rather than a witness having executed. They are labelled as such in
+`spec.md` rather than presented as repo verification.
 
 - Behaviour that was in question was prototyped in a scratch crate on this toolchain rather than
   argued: drop-cancellation, `Send + 'static`, thread identity across a turn, `max_calls == 0`
