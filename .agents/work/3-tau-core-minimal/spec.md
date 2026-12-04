@@ -32,7 +32,7 @@ the one that loses the least information, and the losses are named.
 | partial answers | **A round whose provider stream failed mid-way keeps what arrived**, recorded as an assistant message with `stop = Error`. | `pi` pushes the message unconditionally and only then inspects `stopReason` (`agent-loop.js:147-157`), so an aborted or errored partial with its streamed text enters the transcript. Throwing away model output that a later turn could recover from is the worse default. |
 | append unit | **One append per completed message.** Never one per delta. | `pi` persists on `message_end` only. Deltas are display; the store holds messages. |
 | tool dispatch | **Parallel by default, results in the model's call order.** | `pi`'s default (`agent-loop.js:414-464`): every call in a round starts, they run concurrently, and the results are then returned in the order the model asked for them, not the order they finished. Verified on this toolchain that `join_all` over `Arc<dyn Tool>` futures overlaps while staying inside one task, so this holds alongside R23 (core never spawns). |
-| tool arguments while streaming | **Assembled before dispatch.** `ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream ends cleanly, emitting `Event::ToolCall` at that point. | Core cannot invoke a tool whose arguments it has not seen whole. Waiting for the round also means a round that fails midway never showed the consumer a call whose result could not arrive (R19, R20). Streaming argument *deltas* is a display concern for a later issue. |
+`ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream reports `Completed`, emitting `Event::ToolCall` at that point.
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
 
 ## Public surface
@@ -77,7 +77,7 @@ pub enum StopReason {
     /// Cut off by an output limit: its tool calls are not executed (R3).
     Length,
     /// A round that ended in failure, with no answer reported: the stream yielded `Err`, or
-    /// ended cleanly without a `Completed` (R20). The only failure variant core sets itself.
+ended without a `Completed` (R20). The only failure variant core sets itself.
     Error,
     /// Anything a provider reports that has no variant here, verbatim.
     Other(String),
@@ -259,8 +259,8 @@ Core does not deduplicate ids: two calls sharing an id yield two results carryin
 If the `Completed` message's `stop` is `Length`, none of that round's calls are executed and each
 gets one `Role::Tool` result whose content is exactly `truncated answer: tool call not executed`, so
 the model can see the calls were rejected rather than performed. `Event::ToolCall` and
-`Event::ToolResult` are still emitted per call (R19). Every call is then answered, so the round
-leaves nothing unanswered and R5's stop condition holds: the loop re-asks.
+`Event::ToolResult` are still emitted per call (R19). The round still asked for calls, so R5's stop
+condition does not fire and the loop re-asks.
 
 ### R4: A tool result answers the call it came from
 
@@ -269,22 +269,23 @@ Verify: test
 The result is a `Role::Tool` message whose `tool_call_id` is the id the provider put on the call,
 and whose `content` is one `ContentBlock::Text` carrying what the tool returned.
 
-### R5: The loop re-asks until a round leaves no call unanswered
+### R5: The loop re-asks until a round asks for no tool calls
 
 Verify: test
 
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
-moment — nothing added, nothing dropped. The loop stops when a round leaves no call unanswered; a
-call rejected because the round was `Length` counts as answered (R3), so a truncated round continues.
+moment — nothing added, nothing dropped. The loop stops when a round reports no tool calls at all; a
+call that a round produced is answered — executed, rejected for `Length`, or named no tool — so a
+truncated round continues.
 
 ### R6: The provider sees every registered tool
 
 Verify: test
 
 Each request's `tools` carries the `ToolSpec` of every tool registered on the agent, in
-registration order. Duplicate names are not deduplicated, so the two fakes must differ in some field
-other than `name` for that to be observable.
+registration order. Registering two tools under one name yields two `ToolSpec` entries, one per
+registration; the entries are told apart by the other fields they carry.
 
 ### R7: A call naming no registered tool is answered with an error
 
@@ -365,8 +366,8 @@ A `SessionStore` whose `append` or `messages` returns `Err` makes the stream yie
 provider call follows a failed user-prompt append, and nothing already recorded is removed: a
 failure on any assistant append — a round's or the answering one, which then emits no
 `Event::Answer` (R1) — leaves the prompt and earlier rounds, and a failure on a tool result's
-append leaves that round's assistant message too. The fake fails only the call a test names, so R11's
-empty-read rule still holds for it.
+append leaves that round's assistant message too. The fake fails only the call a test names, so the
+test can still read back what was recorded and see exactly that.
 
 ### R16: Every agent names its own provider-call budget
 
@@ -390,9 +391,9 @@ prompt and nothing else. System-prompt management belongs to a later issue.
 
 Verify: test
 
-After one `prompt` on a session, a second `prompt` on the same session sends a first request equal
-to the transcript the first turn left — its user prompt, then its assistant message, then the new
-prompt — so the provider sees the whole conversation. Asserted through `MemoryStore`, whose
+After one `prompt` on a session, a second `prompt` on the same session sends a first request of the
+transcript the first turn left — its user prompt, then its assistant message — plus the new prompt,
+so the provider sees the whole conversation. Asserted through `MemoryStore`, whose
 `messages` is the append log read verbatim.
 
 That equality is a property of an append-log store, not of `SessionStore`: a store holding a
@@ -412,10 +413,10 @@ never both and nothing after the end; every `ProviderEvent::Text` the provider e
 order as an `Event::Text` with its text unchanged, and every `ProviderEvent::Thinking` appears in
 order as an `Event::Thinking` with its text unchanged; `Event::Answer` carries the text and the
 `stop` of the message the answering round reported, or `StopReason::EndTurn` when it reported none.
-Core stops polling a provider stream at its `Completed` and treats a stream that ends cleanly
-without one as a failed round, so a provider cannot end a round by returning `Ok(None)`. Such a
-round has no provider error behind it, so core authors the text: `provider stream ended without a
-completed message`. It records as R20 describes.
+Core stops polling a provider stream at its `Completed`, and treats a stream that ends without one as
+a failed round, so a provider cannot end a round by returning `Ok(None)`. Dispatch keys on the same
+report, so nothing runs from such a round either. It has no provider error behind it, so core authors
+the text: `provider stream ended without a completed message`. It records as R20 describes.
 
 Every call that reaches the dispatch step, including one naming no registered tool and one in a
 `Length` round, appears as `Event::ToolCall` with its arguments already complete. In a round of
@@ -446,7 +447,7 @@ the consumer are not re-emitted, and this is one message, not one per delta (R2)
 
 Nothing is dispatched from a failed round: a round that yielded `ProviderEvent::ToolCall` before its
 `Err` records no tool result, and none of its calls appear as `Event::ToolCall` (R19), because
-dispatch waits for the round to end cleanly, per the tool-arguments decision above
+dispatch waits for the round to report `Completed`, per the tool-arguments decision above.
 
 ### R21: A turn makes no progress until it is read, and stops when abandoned
 
@@ -456,8 +457,8 @@ Verify: test
 polled appends nothing at all — not even the user prompt. Dropping it after some items stops the
 provider: the provider stream it was holding is dropped, witnessed by a `Drop` guard the provider
 owns, and nothing that had not already been appended is appended. Abandoning
-mid-turn therefore keeps the prompt and any completed rounds (R2); only the never-polled case
-records nothing.
+mid-turn therefore keeps the prompt and any completed rounds (R2), and the never-polled case is the
+only abandonment that leaves the transcript empty.
 
 The two units are distinct and both are asserted. Persistence happens once per completed message, so
 a dropped round is not recorded half-written; and a round that was cut short by *core being dropped*
@@ -502,9 +503,9 @@ back byte-identical, because core neither rewrites nor drops them. This is the c
 enforces with a 400 on an altered thinking signature and Responses relies on for stateless
 multi-turn continuity; core cannot recompute either, so it must not touch them.
 
-Core never invents such a block.
-`Event::Thinking` forwarding does not create stored text: only what `Completed` carried is recorded
-(R2).
+Core never invents such a block. A round reported without reasoning blocks records no reasoning block,
+and `Event::Thinking` forwarding does not create stored text: only what `Completed` carried is
+recorded (R2).
 
 ## Out of scope
 
