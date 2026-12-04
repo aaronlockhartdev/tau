@@ -569,6 +569,121 @@ fn answer_text_concatenates_text_blocks_and_ignores_everything_else() {
 }
 
 #[test]
+fn a_blocks_reported_by_completed_are_stored_and_sent_on_again_untouched() {
+    // R23 + R4. `Reasoning` with a signature is the block a provider needs back verbatim, and the
+    // `ToolCall` block whose `id` the `Role::Tool` result answers. Neither is authored by core, so
+    // "untouched" is only observable by watching a block leave the store and re-enter a request.
+    let reasoning = ContentBlock::Reasoning {
+        text: String::new(),
+        signature: Some("sig-keep-me".into()),
+        redacted: true,
+    };
+    let whole = vec![
+        reasoning.clone(),
+        text("working"),
+        call("c1", "echo", json!({"n": 7})),
+    ];
+    let (provider, probe) = Scripted::new(vec![
+        vec![completed(assistant(
+            whole.clone(),
+            Some(StopReason::ToolUse),
+        ))],
+        vec![
+            text_delta("done"),
+            completed(assistant(vec![text("done")], Some(StopReason::EndTurn))),
+        ],
+    ]);
+    let (echo, _seen) = Recorder::new("echo");
+    let handle = agent(
+        provider,
+        MemoryStore::default(),
+        DEFAULT_MAX_CALLS,
+        vec![echo],
+    );
+    let events = drain(handle.prompt("s", "go"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Ok(Event::Thinking(_)))),
+        "a `Completed` carries no `ProviderEvent::Thinking`, so nothing is invented from it: {events:?}"
+    );
+
+    let stored = transcript(&handle, "s");
+    assert_eq!(
+        stored[1].content, whole,
+        "the assistant message is stored exactly as reported, signature and redacted flag included"
+    );
+    assert_eq!(
+        stored[2],
+        tool_result("c1", "ok({\"n\":7})"),
+        "R4: the result answers `c1` and nothing else"
+    );
+
+    // Second request: exactly what the store held, byte-identical. The literal is written out rather
+    // than built from `stored`, so a request that dropped or reordered a block fails on content.
+    assert_eq!(
+        probe.requests()[1].messages,
+        vec![
+            user("go"),
+            assistant(
+                vec![
+                    ContentBlock::Reasoning {
+                        text: String::new(),
+                        signature: Some("sig-keep-me".into()),
+                        redacted: true,
+                    },
+                    text("working"),
+                    call("c1", "echo", json!({"n": 7})),
+                ],
+                Some(StopReason::ToolUse),
+            ),
+            tool_result("c1", "ok({\"n\":7})"),
+        ],
+        "replay is the stored transcript, so a signature a provider demands survives the round trip"
+    );
+}
+
+#[test]
+fn a_replayed_tool_result_keeps_its_call_id_through_a_second_round() {
+    // R4 across a round boundary: two calls with ids out of alphabetical order must be answered
+    // respectively, and the replayed pair must not be re-sorted or re-labelled by a later request.
+    let (provider, probe) = Scripted::new(vec![
+        vec![completed(assistant(
+            vec![
+                call("z-9", "echo", json!({"v": 9})),
+                call("a-1", "echo", json!({"v": 1})),
+            ],
+            Some(StopReason::ToolUse),
+        ))],
+        vec![
+            text_delta("ok"),
+            completed(assistant(vec![text("ok")], Some(StopReason::EndTurn))),
+        ],
+    ]);
+    let (echo, _seen) = Recorder::new("echo");
+    let handle = agent(
+        provider,
+        MemoryStore::default(),
+        DEFAULT_MAX_CALLS,
+        vec![echo],
+    );
+    drain(handle.prompt("s", "two calls"));
+    let replay = &probe.requests()[1].messages;
+    assert_eq!(
+        replay
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            tool_result("z-9", "ok({\"v\":9})"),
+            tool_result("a-1", "ok({\"v\":1})"),
+        ],
+        "each result carries the id of the call it answers, in call order, unchanged"
+    );
+}
+
+#[test]
 fn call_blocks_are_the_rounds_calls_in_reported_order() {
     let message = assistant(
         vec![
