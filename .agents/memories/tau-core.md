@@ -24,8 +24,12 @@
 
 - `tests/acceptance/r16_compile.rs` compiles scratch crates against `crates/tau-core` and asserts
   diagnostics (E0061 for `Agent::new` arity, E0599 for `Config::default`), so a convenience
-  constructor, a fourth `new` parameter, an empty `#[error(...)]`, or a re-export the fixtures need
-  breaks a test that never calls that code. It is the cheapest place a surface change goes red.
+  constructor, a fourth `new` parameter, or a re-export the fixtures need breaks a test that never
+  calls that code. It is the cheapest place a surface change goes red.
+- The `Display` contract is *not* among those diagnostics: giving a `CoreError` variant an empty
+  `#[error("")]` passes all 60 acceptance tests. Only
+  `every_core_error_variant_renders_distinct_non_empty_text` in `src/tests.rs` fails, so a change
+  that skips `cargo test -p tau-core` ships it.
 - No `MutexGuard` is alive at any `await`: `with_store` in `src/turn.rs` is deliberately non-`async`
   so the guard dies before the caller's next poll point. A guard held across an `await` produces
   neither panic nor wrong answer — it produces `future cannot be sent between threads safely` at some
