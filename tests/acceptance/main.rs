@@ -5,7 +5,13 @@
 // name is never compiled, and its absence produces no error, no warning, and a green
 // `mise run test` — the silent pass this file exists to prevent. So every test-author
 // adds its file here, and the guard below catches a forgotten line.
-#![allow(non_snake_case)] // R-id suffixes: `test_..._R1` is the house naming rule.
+// R-id suffixes: `test_..._R1` is the house naming rule, and a requirement id is an acronym.
+// `allow` rather than `expect`: whether this fires depends on which test files sit beside this one,
+// so an unfulfilled expectation would be a false alarm on a tree whose tests are all snake_case.
+#![allow(
+    non_snake_case,
+    reason = "test names end in the requirement id, e.g. `prompt_answers_R1`"
+)]
 
 // Issue #3, `tau-core` minimal. Fixtures first: every other file is a module of fakes over
 // `tau_core`'s public surface, which does not exist in this tree yet, so the whole target fails to

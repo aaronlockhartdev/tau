@@ -6,6 +6,9 @@ edition = "2024"
 # wiring to crates.io under this name. Remove when tau-core is ready to be used.
 publish = false
 
+[lints]
+workspace = true
+
 # A workspace root: the core library and each UI adapter (`tau-ui` first) land as
 # members under crates/ and depend on this package as a library. Members are added
 # by the loop that creates them, not here — a virtual manifest with no members
@@ -44,3 +47,83 @@ futures = { workspace = true }
 # against each other, so a lossy second copy is not reachable here.
 serde_json = "1"
 tau-core = { path = "crates/tau-core" }
+# Lint policy for every package that opts in. The intent, in the order the groups appear: do not
+# panic, do not fail silently, do not do bad async, do not do unsafe things with memory, be careful
+# with numbers, avoid the easy-to-avoid, and make every suppression a deliberate
+# `#[expect(..., reason = "…")]` rather than a silent `#[allow]`. Prefer `expect`: it reddens when the
+# lint stops firing, so the suppression cannot outlive its cause. Use `allow` with a reason where the
+# trigger depends on code that may be absent (an inner-attribute `allow` at a crate root is the case
+# that hits first — see `tests/acceptance/main.rs`).
+#
+# Levels are `warn`, not `deny`: `mise run lint:rust` passes `-D warnings`, so these still fail the
+# gate, while a crate that wants to demote one does it at the package, visibly.
+#
+# `unwrap_used` and `expect_used` are deliberately NOT symmetric: `expect_used` is left off. Enabling
+# both forces an `expect` with a reason string everywhere an `unwrap` would have been the honest
+# reading, which buries the sites that genuinely cannot fail. Tests are exempted per-context instead,
+# by the `clippy.toml` at this root.
+#
+# `arithmetic_side_effects` is left off: 22 warnings on the tree that has real code, 20 of them in
+# tests, and the two in `src/` are the call-budget counter — an invariant with a requirement of its
+# own, better documented once than re-asserted at every site.
+[workspace.lints.clippy]
+# Don't panic.
+string_slice = "warn"
+indexing_slicing = "warn"
+unwrap_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+get_unwrap = "warn"
+unwrap_in_result = "warn"
+unchecked_time_subtraction = "warn"
+panic_in_result_fn = "warn"
+
+# Don't fail silently.
+let_underscore_future = "warn"
+let_underscore_must_use = "warn"
+unused_result_ok = "warn"
+map_err_ignore = "warn"
+assertions_on_result_states = "warn"
+
+# Don't do bad async. `await_holding_lock` is the one this crate exists to keep clean: a turn's
+# future must stay `Send`, so no lock guard may live across an await. `if_let_mutex` matters only
+# before edition 2024; kept because a member crate could still arrive on an older edition.
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+if_let_mutex = "warn"
+large_futures = "warn"
+future_not_send = "warn"
+non_send_fields_in_send_ty = "warn"
+
+# Don't do unsafe things with memory.
+mem_forget = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_safety_comment = "warn"
+
+# Don't do potentially incorrect things with numbers.
+float_cmp = "warn"
+float_cmp_const = "warn"
+lossy_float_literal = "warn"
+cast_sign_loss = "warn"
+invalid_upcast_comparisons = "warn"
+# Free at zero warnings on the tree that has real code, so guardrails rather than a tax: these flag
+# the one numeric invariant the crate has (the call budget) only if someone writes a cast into it.
+cast_possible_wrap = "warn"
+cast_precision_loss = "warn"
+cast_possible_truncation = "warn"
+
+# Don't do bad things that are easy to avoid.
+rc_mutex = "warn"
+debug_assert_with_mut_call = "warn"
+iter_not_returning_iterator = "warn"
+expl_impl_clone_on_copy = "warn"
+infallible_try_from = "warn"
+dbg_macro = "warn"
+
+# Don't `allow` your way around the above.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
