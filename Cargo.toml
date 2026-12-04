@@ -10,6 +10,23 @@ publish = false
 # members under crates/ and depend on this package as a library. Members are added
 # by the loop that creates them, not here — a virtual manifest with no members
 # fails every cargo command (verified: exit 101).
+[workspace]
+members = ["crates/tau-core"]
+
+# Shared versions. `serde_json` carries `arbitrary_precision` in this declaration, at the workspace
+# root rather than only in the crate, and nowhere else needs to name it: call ids travel as
+# `serde_json::Value`, so the one semver-compatible `serde_json` build in the graph takes the feature
+# from the crate that requires it. Naming the hyphenated `arbitrary-precision` here instead fails
+# resolution on this toolchain — "serde_json does not have that feature" — and the feature has been
+# spelled with underscores back through every version the index offers. What the feature buys is
+# worth the fuss: without it a `u64` above 2^53 round-trips through `f64`, so an id the provider
+# reported and the id core answers would differ in digits nobody looks at.
+[workspace.dependencies]
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+futures-core = "0.3"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+thiserror = "2"
 
 # The acceptance harness's own async plumbing, per the design table in
 # `.agents/work/3-tau-core-minimal/spec.md`: the harness declares `futures` and `serde_json` itself
@@ -17,9 +34,13 @@ publish = false
 # it really relies on disappears from core. `default-features = false` alone has no `futures::executor`;
 # `executor` is what brings `block_on`, and `StreamExt::next`/`stream::select_all` sit under `std`.
 # `join!`/`select!` would additionally need the `async-await` feature — no test here reaches for them.
-# `tau-core` itself is not listed: it does not exist yet, and a `path` dependency on a missing
-# directory fails every cargo command, including the module-declaration guard below. The impl stage
-# adds `tau-core = { path = "crates/tau-core" }` here, which is what makes `use tau_core::…` resolve.
+# `tau-core` is here, not a dependency: the harness drives the loop as a consumer does, and R16's
+# fixtures compile against the crate by path regardless.
 [dev-dependencies]
-futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+futures = { workspace = true }
+# The harness names `serde_json` itself, as the acceptance stage wrote it, and does not name the
+# feature: ids cross the boundary as core's `Value`, and one semver-compatible `serde_json` build in
+# the graph gets core's `arbitrary_precision` by unification. Two versions would not typecheck
+# against each other, so a lossy second copy is not reachable here.
 serde_json = "1"
+tau-core = { path = "crates/tau-core" }

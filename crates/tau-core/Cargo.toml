@@ -1,0 +1,26 @@
+[package]
+name = "tau-core"
+version = "0.1.0"
+edition = "2024"
+description = "The message model, the provider and tool interfaces, the session store, and the turn loop."
+license = "MIT"
+
+# The dependency set is the one the surface in `.agents/work/3-tau-core-minimal/spec.md` compiles
+# against, and nothing wider.
+#
+# * `serde_json` — `Value` for tool args and tool specs, and the type core re-exports so no
+#   consumer can quietly link a second copy. `arbitrary-precision` is enabled at the workspace root,
+#   where no feature unification can drop it: call ids travel as `Value`, and a `u64` above 2^53
+#   that became a float would answer the wrong call silently.
+# * `thiserror` — the `CoreError` variants.
+# * `async-trait` — `Provider::complete` and `Tool::call` are `async fn` in a trait.
+# * `futures-core` — `Stream`/`Poll`/`BoxStream`, which the surface names. It is a trait crate: no
+#   runtime. `futures-util` is deliberately absent — concurrent dispatch is `std::array::from_mut`
+#   over the pinned call futures plus `core::task::poll!` (a `poll_fn` inside an `async move` block
+#   polls the calls one after another, which is the serial behaviour R3 rejects) — and core never
+#   spawns, so `block_on` and any executor are absent too (R22).
+[dependencies]
+async-trait = { workspace = true }
+futures-core = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
