@@ -1,7 +1,7 @@
 # Spec review — issue #3
 
-Artifact: `spec.md` at `20794ad` (branch `issue-3`). 24 requirements, 23 `Verify: test` and one
-`Verify: manual` (R16, that `Agent::new`'s three-argument shape stays).
+Artifact: `spec.md` at `70b6329` (branch `issue-3`). 25 requirements, all `Verify: test` — R16 moved
+out of `manual` at round five, so no requirement carries a recorded manual verdict.
 
 ## Verdict
 
@@ -10,7 +10,16 @@ to the `Config` passed to `Agent::new` while R24 made the turn's first-poll snap
 the `_R24` pre-poll test had no determined expected value. Also five wording defects and three nits, each
 verified against the file before being applied, and two of them — the dependency count and a mangled
 sentence — authored by this artifact's own whole-line edits. All eight are fixed; the round that read
-`e8b6ab8` still passes on everything it covered. What the earlier rounds settled and this one did not
+`e8b6ab8` still passes on everything it covered. Re-run at `70b6329` (`alias/brains`): another fail,
+six blockers, all about *witnesses* rather than design — tests that
+would pass against a wrong implementation. R24's prescribed program could not distinguish a first-poll
+snapshot from a first-item one; R22 checked the provider's thread only, so a dispatcher running tools on
+a worker passed; R19's orphan clause named one orphan where a round of A/B/C leaves C orphaned too; R15
+and R20 competed over the terminal error when persisting R20's partial fails; poisoned-lock recovery
+carried a caller-visible promise with no id; and R16 was marked `manual` for a claim a compile fixture
+decides. All six closed, plus two wording defects — one of them mine, contradicting my own previous
+commit about `ToolCall` additivity. R25 was added for the recovery promise, making 25 ids all
+`Verify: test`. What the earlier rounds settled and this one did not
 reopen: the requirements are assertable from the document alone, and the two shapes a test author most
 easily gets wrong — when a round's message is recorded, and when a turn's config snapshot is taken —
 each have one definition and one program.
