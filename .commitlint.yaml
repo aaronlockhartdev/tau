@@ -11,7 +11,9 @@
 #     exist (the real names are `description-empty` and `header-full-stop`).
 #   - `footer-type-enum` matches `values` as a PREFIX, not a regex: `values: ["#"]`
 #     accepts `Refs: #12` and `Refs: #99` but rejects `Refs: 12`. `values` must be
-#     non-empty. Other footer tokens (`Signed-off-by`, `Co-authored-by`) stay allowed.
+#     non-empty. Other footer tokens (`Signed-off-by`, `Co-authored-by`) stay allowed here;
+#     `Co-authored-by` is rejected separately by prek's `no-coauthor` hook, because no
+#     commitlint rule forbids a footer.
 #   - The built-in ignore patterns are anchored literally, so git's native `revert x`
 #     and `fixup! x` are skipped while conventional `revert: x` is linted as an ordinary
 #     type. Verified: `revert: x` with no body fails `body-empty`.

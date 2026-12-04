@@ -77,7 +77,7 @@ pub enum StopReason {
     /// Cut off by an output limit: its tool calls are not executed (R3).
     Length,
     /// A round that ended in failure, with no answer reported: the stream yielded `Err`, or
-    /// ended cleanly without a `Completed` (R20). The only variant core sets itself.
+    /// ended cleanly without a `Completed` (R20). The only failure variant core sets itself.
     Error,
     /// Anything a provider reports that has no variant here, verbatim.
     Other(String),
@@ -250,7 +250,7 @@ The `Role::Tool` results are appended **in the model's call order, whatever orde
 finished in**, so the provider's next request answers the calls in the order it made them. Witnessing
 that needs an asymmetric pair: two of the fakes above given the same pending count finish in poll
 order, so append order would match call order even for a dispatcher that appended as calls completed.
-Given two whose second call finishes first, the results still arrive first-then-second.
+Given two whose second call finishes first, the results still arrive first-then-second. Every
 dispatched call yields exactly one result and none yields two: success (R4), failure (R8), and an
 unknown name (R7) all produce one.
 
@@ -411,10 +411,11 @@ For a stream drained to its end: it ends either with `Event::Answer` or with exa
 never both and nothing after the end; every `ProviderEvent::Text` the provider emitted appears in
 order as an `Event::Text` with its text unchanged, and every `ProviderEvent::Thinking` appears in
 order as an `Event::Thinking` with its text unchanged; `Event::Answer` carries the text and the
-`stop` of the message the answering round reported. Core stops polling a provider stream at its
-`Completed` and treats a stream that ends cleanly without one as a failed round, so a provider
-cannot end a round by returning `Ok(None)`. Such a round has no provider error behind it, so core
-authors the text: `provider stream ended without a completed message`. It records as R20 describes.
+`stop` of the message the answering round reported, or `StopReason::EndTurn` when it reported none.
+Core stops polling a provider stream at its `Completed` and treats a stream that ends cleanly
+without one as a failed round, so a provider cannot end a round by returning `Ok(None)`. Such a
+round has no provider error behind it, so core authors the text: `provider stream ended without a
+completed message`. It records as R20 describes.
 
 Every call that reaches the dispatch step, including one naming no registered tool and one in a
 `Length` round, appears as `Event::ToolCall` with its arguments already complete. In a round of
