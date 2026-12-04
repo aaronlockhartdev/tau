@@ -8,16 +8,30 @@ Everything below is testable without a network: the acceptance tests implement `
 `SessionStore` in-process, assert on what each receives and returns, and drive every turn with
 `futures::executor::block_on` — the harness needs no task runtime, because core never spawns.
 
+Behaviour is modelled on `pi` (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`) and on the
+provider APIs (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). `pi` is the reference
+for *behaviour* — when a message is recorded, what happens to a partial answer, in what order tool
+results are returned — and never for implementation. Where the providers disagree, the shape here is
+the one that loses the least information, and the losses are named.
+
 ## Proposed shape
 
 | Decision | Proposal | Why |
 | --- | --- | --- |
-| async vs sync | **Async traits.** `Provider` and the turn are `async`; `Agent` stays generic, so an AFIT return type needs no `dyn` shim. | Fan-in (R22) needs a `Stream`, and `Stream` only composes (`select_all`); a callback has no equivalent. Core never spawns (R23), so no executor is chosen here. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on` — no task runtime in the harness. |
-| dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`.** `CoreError` derives `Error`; tool arguments and parameter schemas are `serde_json::Value`. | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` here means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, and `async-stream` writes the turn loop as a generator instead of a hand-rolled state machine over `poll_fn`. Lockfile cost, measured in a scratch crate on this toolchain: 13 entries on the two-dep baseline, 20 with these three, so 7 more — `futures-core`, `futures-util`, `futures-task`, `pin-project-lite`, `async-stream`, `async-stream-impl`, and a second `syn` major alongside `thiserror-impl`'s, since `async-stream-impl` wants 2.x. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` and `futures` with core through `[workspace.dependencies]`, so its `json!` literals are the same type core's fields take and its `block_on` and `select_all` are the same futures the surface names; see the `Value` and `BoxStream` re-exports below. `futures` needs `default-features = false, features = ["std", "executor", "async-await"]` — bare `default-features = false` has neither `futures::executor` nor `futures::stream::select_all` — and that set costs the same lockfile as default features. |
+| async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the only shape that composes (`select_all`), and fan-in from several providers into one consumer is a stated need. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
+| dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` and `futures` with core through `[workspace.dependencies]`, so its `json!` literals are the same type core's fields take and its `block_on` and `select_all` are the same futures the surface names; see the re-exports below. `futures` needs `default-features = false, features = ["std", "executor", "async-await"]` — bare `default-features = false` has neither `futures::executor` nor `futures::stream::select_all`. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
-| loop-call limit | `Agent::max_calls`, defaulting to `DEFAULT_MAX_CALLS` = **8**; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core only takes it as a parameter; `tau-config` owns where it comes from once that crate exists. |
-| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator, and fan-in from several providers into one consumer is a stated need. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress, and one abandoned before its first poll records nothing. |
+| loop-call limit | `Agent::max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. |
+| streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
+| message content | **`Vec<ContentBlock>`**, not `String`. | All three providers accept non-text parts in a user message today (Chat Completions `image_url`/`input_audio`/`file`; Responses `input_image`/`input_file`; Anthropic image and document blocks), and an assistant round interleaves text, reasoning, and calls in the order the model produced them. A `String` cannot hold either, and every requirement would have to break to add it later. |
+| reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. |
+| round assembly | **The provider reports the finished round.** The provider stream's terminal item is `ProviderEvent::Completed`, carrying the assistant `Message` to record and its `StopReason`. | Providers already do this — Anthropic sends `message_delta` with `stop_reason`, Responses sends `output_item.done` with the whole item, and the signature above arrives there and nowhere else. So core does not guess a message by concatenating deltas it forwarded; it stores what the provider said it produced. Deltas stay the display path. `pi` is the same: the partial in context is replaced by the final message at `done`. |
+| stop reasons | **One `StopReason` enum, `#[non_exhaustive]`, with an `Other(String)` catch-all.** | Lossless mapping is impossible, so the shape admits it: Chat Completions has `stop`/`length`/`tool_calls`/`content_filter`; Responses has no finish reason at all, only `status` plus `incomplete_details.reason` (`max_output_tokens`/`max_messages`/`content_filter`/`steered`); Anthropic has `end_turn`/`max_tokens`/`stop_sequence`/`tool_use`/`pause_turn`/`refusal`/`model_context_window_exceeded`. `pause_turn`, `model_context_window_exceeded`, `max_messages` and `steered` have no counterpart, and Anthropic's `refusal` is not `content_filter`. A forced five-value mapping would silently rewrite all four. |
+| truncation | **A `Length` round's tool calls are failed, not executed.** | `pi`'s rule, and the reason is in its comment: a cut-off answer may leave every call in it carrying truncated arguments, so running them risks damage the model never asked for. This is why `StopReason` is on the recorded message and not only on the consumer's stream. |
+| partial answers | **A round whose provider stream failed mid-way keeps what arrived**, recorded as an assistant message with `stop = Error`. | `pi` pushes the message unconditionally and only then inspects `stopReason` (`agent-loop.js:147-157`), so an aborted or errored partial with its streamed text enters the transcript. Throwing away model output that a later turn could recover from is the worse default. |
+| append unit | **One append per completed message.** Never one per delta. | `pi` persists on `message_end` only. Deltas are display; the store holds messages. |
+| tool dispatch | **Parallel by default, results in the model's call order.** | `pi`'s default (`agent-loop.js:414-464`): every call in a round starts, they run concurrently, and the results are then returned in the order the model asked for them, not the order they finished. Verified on this toolchain that `join_all` over `Arc<dyn Tool>` futures overlaps while staying inside one task, so this holds alongside R23 (core never spawns). |
 | tool arguments while streaming | **Assembled before dispatch.** `ProviderEvent::ToolCall` reaches core with its arguments whole, and core dispatches only once the round's stream ends cleanly, emitting `Event::ToolCall` at that point. | Core cannot invoke a tool whose arguments it has not seen whole. Waiting for the round also means a round that fails midway never showed the consumer a call whose result could not arrive (R19, R20). Streaming argument *deltas* is a display concern for a later issue. |
 | tool failure | Fed back to the provider as that call's result. | The model can recover; aborting a turn over one bad call wastes the work already done. |
 
@@ -28,17 +42,52 @@ may not.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role { System, User, Assistant, Tool }
+pub enum Role { System, Developer, User, Assistant, Tool }
+
+// Chat Completions takes `developer` and `system` as input roles, and `developer` supersedes
+// `system` for o1-and-newer models; Responses keeps both as `EasyInputMessage` roles alongside
+// top-level `instructions`; Anthropic takes only `user`/`assistant` and moves standing rules to a
+// top-level `system`. So core names both and each adapter maps down (or across, for Anthropic).
+// Core synthesises neither (R17).
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value }
 
+/// One part of a message. `#[non_exhaustive]` so image and document parts — which every provider
+/// accepts and no requirement here produces — are an additive change, not a breaking one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentBlock {
+    Text { text: String, signature: Option<String> },
+    /// Reasoning. `text` is what a consumer may display, which for Responses is a *summary* and
+    /// for Anthropic with the default `display` is empty; `signature` is the opaque payload the
+    /// provider requires back (Anthropic `signature`, Responses `encrypted_content`/item `id`) and
+    /// core never parses. `redacted` marks a payload the provider filtered.
+    Reasoning { text: String, signature: Option<String>, redacted: bool },
+    ToolCall(ToolCall),
+}
+
+/// Why a round or a turn ended. `#[non_exhaustive]` with `Other` because the providers' sets do not
+/// map onto each other; the exact string the provider reported is kept rather than approximated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    /// Cut off by an output limit: its tool calls are not executed (R3).
+    Length,
+    /// A provider-side failure. Set by core when the round's stream yielded `Err` (R20).
+    Error,
+    /// Anything a provider reports that has no variant here, verbatim.
+    Other(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub role: Role,
-    pub content: String,
-    pub tool_calls: Vec<ToolCall>,     // used by Role::Assistant
-    pub tool_call_id: Option<String>,  // used by Role::Tool: the call this answers
+    pub content: Vec<ContentBlock>,
+    pub tool_call_id: Option<String>, // used by Role::Tool: the call this answers
+    pub stop: Option<StopReason>,     // Role::Assistant only: why that round ended
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,29 +95,40 @@ pub struct ToolSpec { pub name: String, pub description: String, pub parameters:
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionRequest { pub messages: Vec<Message>, pub tools: Vec<ToolSpec> }
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 // What one provider round trip streams to core. Args are whole: dispatch waits for them.
+// `Completed` ends a successful round; core stops polling there (R19).
 #[derive(Debug, Clone, PartialEq)]
-pub enum ProviderEvent { Text(String), ToolCall(ToolCall) }
+pub enum ProviderEvent {
+    Text(String),
+    Thinking(String),
+    ToolCall(ToolCall),
+    Completed { message: Message },           // the round to record; message.stop is why it ended
+}
 
 // What a turn streams to its consumer. The last item on a successful turn is Answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),                        // assistant text delta, forwarded as received
+    Thinking(String),                    // reasoning delta, forwarded as received
     ToolCall(ToolCall),                  // emitted at dispatch, so its arguments are complete
     ToolResult { id: String, content: String }, // what core sent back for that call
-    Answer(String),                      // assembled final text, terminal, emitted after its append
+    Answer { text: String, stop: StopReason },  // the recorded message's text and why it ended;
+                                                 // terminal, emitted after its append
 }
 
-pub trait Provider {
-    fn complete(&self, req: &CompletionRequest)
-        -> impl Future<Output = Result<BoxStream<'static, Result<ProviderEvent, BoxError>>, BoxError>> + Send;
+#[async_trait::async_trait]
+pub trait Provider: Send + Sync {
+    async fn complete(&self, req: &CompletionRequest)
+        -> Result<BoxStream<'static, Result<ProviderEvent, BoxError>>, BoxError>;
 }
 
-pub trait Tool {
+#[async_trait::async_trait]
+pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
-    fn call(&self, args: &serde_json::Value) -> Result<String, BoxError>; // Err text goes back to the model
+    async fn call(&self, args: &serde_json::Value) -> Result<String, BoxError>; // Err text goes back to the model
 }
 
 pub trait SessionStore {
@@ -76,9 +136,10 @@ pub trait SessionStore {
     fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError>;
 }
 
-pub struct MemoryStore; // SessionStore, in-process
+#[derive(Debug, Default)]
+pub struct MemoryStore { sessions: std::collections::HashMap<String, Vec<Message>> } // SessionStore, in-process
 
-pub const DEFAULT_MAX_CALLS: u32 = 8; // tau-config supplies this value once it exists
+pub const DEFAULT_MAX_CALLS: u32 = 8; // a suggested value, not one core applies behind a caller's back
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -94,31 +155,41 @@ pub enum CoreError {
 
 pub use serde_json::Value;                  // the harness names this, never the `serde_json` crate
 pub use futures_core::stream::BoxStream;    // an impl of Provider names this in its signature
+pub use async_trait::async_trait;           // ditto for the attribute on its `impl` blocks
 
 pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
     pub store: std::sync::Mutex<S>,               // interior-mutable: prompt streams, so it takes &self
-    pub tools: Vec<Box<dyn Tool + Send + Sync>>,
+    pub tools: Vec<std::sync::Arc<dyn Tool>>,
     pub max_calls: u32,
 }
 
 impl<P: Provider, S: SessionStore> Agent<P, S> {
-    /// Defaults applied; a caller overrides `tools` and `max_calls` by field.
-    pub fn new(provider: P, store: S) -> Self {
-        Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), max_calls: DEFAULT_MAX_CALLS }
+    /// No default is applied: the caller names the budget, typically `DEFAULT_MAX_CALLS`.
+    pub fn new(provider: P, store: S, max_calls: u32) -> Self {
+        Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), max_calls }
     }
 }
 
-impl<P: Provider + Send + Sync + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
+impl<P: Provider + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
     /// One user turn, as a stream: no work until first polled, ends with `Answer` or one `Err`.
     pub fn prompt(self: &std::sync::Arc<Self>, session: &str, text: &str)
         -> BoxStream<'static, Result<Event, CoreError>>;
 }
 ```
 
-A field a role does not use is empty: `String::new()` for `content`, an empty `Vec` or `None`. Core
-does not reject nonsense combinations (a `Role::User` carrying `tool_calls`); an adapter that cannot
-map one says so in its own error.
+`Provider: Send + Sync` and `Tool: Send + Sync` are on the traits, not spelled out at each field,
+because `Agent` must be shareable to be `prompt`ed through an `Arc` (R23). `tools` is `Arc` rather
+than `Box` so a round's tool futures can own their tool and still be `'static` for the stream —
+verified on this toolchain.
+
+A field a role does not use is empty: an empty `Vec` or `None`. Core
+does not reject nonsense combinations (a `Role::User` carrying a `ContentBlock::ToolCall`); an
+adapter that cannot map one says so in its own error.
+
+`signature` is `Option<String>` and opaque because the payloads are base64 strings on the wire
+(Anthropic `signature`, Responses `encrypted_content`) and core must return them bit-identical
+(R24), not because core can validate them — it cannot.
 
 `args` and `parameters` are `Value` because a provider has already parsed them by the time core
 sees them; core never parses or validates JSON, so malformed tool arguments are the provider
@@ -130,11 +201,12 @@ implementation's error to report, not a case any requirement here tests.
 
 Verify: test
 
-Draining the stream for that turn yields the `Event::Text` deltas the provider emitted, in order,
-followed by `Event::Answer` carrying their concatenation, which is always the stream's last item
-and may be empty. The provider is asked exactly once and no registered tool is invoked. When
-`Answer` arrives, `messages` for the session already holds that assistant message: core appends
-before emitting, so a consumer that reads the store on seeing `Answer` never races the loop.
+Draining the stream for that turn yields the `ProviderEvent::Text` deltas the provider emitted, in
+order, followed by `Event::Answer` carrying the text of the message the provider reported in
+`Completed`, which is always the stream's last item and may be empty. The provider is asked exactly
+once and no registered tool is invoked. When `Answer` arrives, `messages` for the session already
+holds that assistant message: core appends before emitting, so a consumer that reads the store on
+seeing `Answer` never races the loop.
 
 ### R2: The session records every message the turn produces, in order
 
@@ -143,46 +215,63 @@ Verify: test
 Against `Agent` configured with `MemoryStore`, the transcript for the session, in append order,
 is: the user prompt; then, for each provider round trip whose answer carried calls, that
 assistant message followed by one `Role::Tool` result per call in call order; then the answering
-assistant message, once, last. A turn that used no tools records exactly two messages.
+assistant message, once, last. A successful turn that used no tools (R1) records exactly two.
 
-A round's assistant message is appended when that round's provider stream ends without error, and
-its tool results follow as each call is dispatched — so nothing of a round is recorded until the
-round is over, and what is recorded is never rolled back. The user prompt is appended before the
-first budget check, which is why a turn ended by `LimitReached` still records it (R9), and why the
-only turn that records nothing at all is one abandoned before its first poll (R21).
+The unit of persistence is a completed message. Nothing is appended per delta: a streamed round is
+recorded once, as the `Message` the provider reported in `Completed` and left unchanged by core,
+`Event::Text` or `Event::Thinking`. That includes a round whose stream failed, which is recorded as
+one assistant message carrying what had arrived (R20).
+
+The user prompt is appended before the first budget check, which is why a turn ended by
+`LimitReached` still records it (R9), and why the only turn that records nothing at all is one
+abandoned before its first poll (R21).
 
 After the stream ends — with `Answer`, or with `Provider`, `Storage`, or `LimitReached` — `messages`
 holds exactly what was appended up to that point. The exception is a failed append itself: a user
-prompt that could not be written leaves the transcript empty. R20 and R21 are the two ways a turn
-ends before reaching its appends.
+prompt that could not be written leaves the transcript empty. R20 is the way a turn ends with
+a partial still recorded, and R21 the way it ends with nothing recorded at all.
 
-Deltas are not messages: a streamed answer is stored once, as the assembled `Message`, never one row
-per `Event::Text`.
-
-### R3: Each tool call in an answer is dispatched to the registered tool
+### R3: Each tool call in a round is dispatched, concurrently, with results in call order
 
 Verify: test
 
-Calls in one answer are dispatched sequentially, in call order, by exact string equality between
-`ToolCall.name` and `Tool::spec().name`, first registered match wins; the tool receives the call's
-`args` value, once. The `Role::Tool` results are appended in that same order before the
-next provider call. Core does not deduplicate ids: two calls sharing an id yield two results
-carrying it.
+Calls in one round are dispatched by exact string equality between `ToolCall.name` and
+`Tool::spec().name`, first registered match wins; the tool receives the call's `args` value, once.
+In a round of two or more calls, the calls are dispatched together, not one after another. The
+witness is a fake pinned to this contract: it appends `start` the first time it is polled, returns
+`Poll::Pending` once with an immediate wake-up, then appends `end`. Both `start`s must precede the
+first `end`. Two identical such tools are enough, and they catch a serial dispatcher whichever order
+it runs them in: serially one call appends both its markers before the next appends anything. No timer
+is involved, and dispatch spawns no task of its own (R23).
+
+The `Role::Tool` results are appended **in the model's call order, whatever order the tools
+finished in**, so the provider's next request answers the calls in the order it made them. Every
+dispatched call yields exactly one result and none yields two: success (R4), failure (R8), and an
+unknown name (R7) all produce one.
+
+Core does not deduplicate ids: two calls sharing an id yield two results carrying it.
+
+If the `Completed` message's `stop` is `Length`, none of that round's calls are executed and each
+gets one `Role::Tool` result whose content is exactly `truncated answer: tool call not executed`, so
+the model can see the calls were rejected rather than performed. `Event::ToolCall` and
+`Event::ToolResult` are still emitted per call (R19). Every call is then answered, so the round
+leaves nothing unanswered and R5's stop condition holds: the loop re-asks.
 
 ### R4: A tool result answers the call it came from
 
 Verify: test
 
 The result is a `Role::Tool` message whose `tool_call_id` is the id the provider put on the call,
-and whose `content` is what the tool returned.
+and whose `content` is one `ContentBlock::Text` carrying what the tool returned.
 
-### R5: The loop re-asks the provider until an answer has no tool calls
+### R5: The loop re-asks the provider until a round has no tool calls
 
 Verify: test
 
 A provider that asks for a tool once, then answers, takes two provider calls and both requests are
 observed by the provider. `CompletionRequest.messages` is exactly `store.messages(session)` at that
-moment — nothing added, nothing dropped.
+moment — nothing added, nothing dropped. The loop stops when a round leaves no call unanswered; a
+call rejected because the round was `Length` counts as answered (R3), so a truncated round continues.
 
 ### R6: The provider sees every registered tool
 
@@ -219,20 +308,28 @@ its tool calls and records them. With `max_calls = 1`, a provider that answers w
 on its first response succeeds; with `max_calls = 0` no request reaches the provider, the stream
 ends with `LimitReached { calls: 0 }`, and the user prompt is still recorded (R2).
 
-### R10: A provider failure ends the turn
+### R10: A provider that cannot start a round ends the turn
 
 Verify: test
 
 `Provider::complete` itself returning `Err` makes the stream yield one
 `Err(CoreError::Provider)` whose `source()`, `Display`-ed, equals the error text the provider
-returned, and end; no further provider call is made.
+returned, and end; no further provider call is made, and no assistant message is appended — the
+round never began, so nothing arrived to record.
 
 ### R11: An unknown session has no messages
 
 Verify: test
 
-`MemoryStore::messages` for a session id that was never appended to returns an empty list and is
-not an error.
+Reading a session id that was never appended to returns an empty list and is not an error — this is
+required of every `SessionStore`, because the first prompt on a session is always an id the store
+has not seen, and an error there would make first use impossible. `MemoryStore` is the in-process
+proof: its `messages` for an unseen id returns an empty `Vec`.
+
+There is no `create`. A session exists once a message is appended to it, and a `create` would have
+nothing to record: core's `SessionStore` has no session metadata — no identity beyond the id string,
+no parent link, nothing to write down. That is precisely what makes a create call worth having, and
+it is issue #6's subject, not this one's.
 
 ### R12: Sessions in one store are isolated
 
@@ -263,54 +360,86 @@ A `SessionStore` whose `append` or `messages` returns `Err` makes the stream yie
 provider call follows a failed user-prompt append, and nothing already recorded is removed: a
 failure on any assistant append — a round's or the answering one, which then emits no
 `Event::Answer` (R1) — leaves the prompt and earlier rounds, and a failure on a tool result's
-append leaves that round's assistant message too.
+append leaves that round's assistant message too. The fake fails only the call a test names, so R11's
+empty-read rule still holds for it.
 
-### R16: The default provider-call budget is 8
+### R16: Every agent names its own provider-call budget
+
+Verify: manual
+
+`Agent::new` takes `max_calls` as an argument and there is no construction path that supplies one
+behind the caller's back: no `Default` for the budget and no two-argument constructor.
+`DEFAULT_MAX_CALLS` exists for a caller to pass and nothing further is claimed of it; R9 covers
+behaviour at any named limit. Manual because the claim is the absence of a constructor, which no
+nextest test can assert.
+
+### R17: The loop never synthesises a `Role::System` or `Role::Developer` message
 
 Verify: test
 
-`DEFAULT_MAX_CALLS` is 8, an `Agent` built by `new` carries it, and a turn needing two provider
-calls succeeds against that default.
+Nothing core appends writes `Role::System` or `Role::Developer`: a turn that uses tools leaves every
+recorded message `User`, `Assistant`, or `Tool`. Core's first request for a session holds the user
+prompt and nothing else. System-prompt management belongs to a later issue.
 
-### R17: The loop never synthesises a `Role::System` message
-
-Verify: test
-
-Nothing core appends writes `Role::System`: a turn that uses tools leaves every recorded message
-`User`, `Assistant`, or `Tool`. System-prompt management belongs to a later issue.
-
-### R18: A second turn on a session replays the stored history
+### R18: A second turn on an append-log session replays the stored history
 
 Verify: test
 
 After one `prompt` on a session, a second `prompt` on the same session sends a first request equal
-to the transcript the first turn left — both user messages in order, then the new prompt — so the
-provider sees the whole conversation.
+to the transcript the first turn left — its user prompt, then its assistant message, then the new
+prompt — so the provider sees the whole conversation. Asserted through `MemoryStore`, whose
+`messages` is the append log read verbatim.
+
+That equality is a property of an append-log store, not of `SessionStore`: a store holding a
+compaction or a summary has a replay set that is a *derived view* of what it holds, and core reading
+through `messages` would either send the summary's contents as if they were turns or send the whole
+log and defeat the compaction. R5's `CompletionRequest.messages == store.messages(session)` is the
+same assumption stated for the middle of a turn. Both are issue #6's to settle, where the store grows
+the metadata and the second read path that make a derived view representable; here they hold only for
+a store with no summaries.
 
 ### R19: A turn is a stream that ends once, with `Answer` or one error
 
 Verify: test
 
-For a stream drained to its end: the stream ends either with `Event::Answer` or with exactly one
-`Err`, never both and nothing after the end; every `ProviderEvent::Text` the provider emitted
-appears in order as an `Event::Text` with its text unchanged; and `Event::Answer` carries the
-concatenation of the deltas of the answering round. Every call that reaches the dispatch step,
-including one naming no registered tool, appears as `Event::ToolCall` with its arguments already
-complete, followed by the `Event::ToolResult` carrying that call's id and R7's text for an unknown
-name. A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so
-its calls produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer
-without its `ToolResult` following is a `Storage` failure on that result's append (R15).
+For a stream drained to its end: it ends either with `Event::Answer` or with exactly one `Err`,
+never both and nothing after the end; every `ProviderEvent::Text` the provider emitted appears in
+order as an `Event::Text` with its text unchanged, and every `ProviderEvent::Thinking` appears in
+order as an `Event::Thinking` with its text unchanged; `Event::Answer` carries the text and the
+`stop` of the message the answering round reported. Core stops polling a provider stream at its
+`Completed` and treats a stream that ends cleanly without one as a failed round, so a provider
+cannot end a round by returning `Ok(None)`.
 
-### R20: A provider stream failing mid-turn ends the turn and records nothing for that round
+Every call that reaches the dispatch step, including one naming no registered tool and one in a
+`Length` round, appears as `Event::ToolCall` with its arguments already complete. In a round of
+several calls the `Event::ToolCall` items are all emitted in call order before the first
+`Event::ToolResult`, and the results arrive in call order whatever order the tools finished in (R3),
+so an event stream never shows a result for a call it has not shown. Each result carries its call's
+id, and an unknown name carries R7's text.
+
+A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so its calls
+produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer without
+its `ToolResult` following is a `Storage` failure on that result's append (R15).
+
+### R20: A provider stream failing mid-round keeps what arrived and dispatches nothing
 
 Verify: test
 
 A `ProviderEvent` stream yielding `Err` after some deltas makes the stream yield one
-`Err(CoreError::Provider)` and end. Deltas already forwarded are not stored, and no message from
-that round — assistant or tool — is appended, so `messages` still ends at the last completed round.
-A round that yielded `ProviderEvent::ToolCall` before its `Err` records no message for that round
-either, and none of its calls appear as `Event::ToolCall` (R19), because dispatch waits for the
-round to end cleanly (R2).
+`Err(CoreError::Provider)` whose `source()`, `Display`-ed, equals the error text, and end. No further
+provider call is made.
+
+The partial is recorded, not thrown away: one `Role::Assistant` message is appended whose content is
+`vec![ContentBlock::Text(t)]` for `t` the concatenation of the `ProviderEvent::Text` deltas in order
+(empty `content` if none arrived), with `stop == StopReason::Error`. It carries no
+`ContentBlock::ToolCall` — a replayed call with no matching `Role::Tool` result is a request every
+provider rejects, and dispatch waited for a round that never completed — and no reasoning block, since
+persisting one needs the signature only a completed round reports (R24). Deltas already forwarded to
+the consumer are not re-emitted, and this is one message, not one per delta (R2).
+
+Nothing is dispatched from a failed round: a round that yielded `ProviderEvent::ToolCall` before its
+`Err` records no tool result, and none of its calls appear as `Event::ToolCall` (R19), because
+dispatch waits for the round to end cleanly (R2). Rounds completed before it keep their messages.
 
 ### R21: A turn makes no progress until it is read, and stops when abandoned
 
@@ -318,23 +447,27 @@ Verify: test
 
 `prompt` does no work until the returned stream is first polled, so dropping a stream that was never
 polled appends nothing at all — not even the user prompt. Dropping it after some items stops the
-provider: the provider stream it was holding is dropped (witnessed by a guard it owns) and its poll
-count stops growing, and nothing that had not already been appended is appended. Abandoning
+provider: the provider stream it was holding is dropped, witnessed by a `Drop` guard the provider
+owns, and nothing that had not already been appended is appended. Abandoning
 mid-turn therefore keeps the prompt and any completed rounds (R2); only the never-polled case
 records nothing.
 
-### R22: Several turns merge into one consumer stream
+The two units are distinct and both are asserted. Persistence happens once per completed message, so
+a dropped round is not recorded half-written; and a round that was cut short by *core being dropped*
+records nothing, because a dropped stream runs no code to append with. That is the asymmetry with
+R20, and it belongs to pull plus no-spawn: a provider stream that fails while core is still driving
+it leaves a partial message (R20), and one the consumer abandoned leaves nothing. A consumer that
+wants an abandoned turn recorded has to finish reading it.
 
-Verify: test
+### R22: (withdrawn) Several turns merge into one consumer stream
 
-Two `Agent`s of different provider types, each `prompt`ed, can be merged by the consumer into one
-stream through `futures::stream::select_all`, and every item of both turns arrives. `prompt` already
-returns `BoxStream`, so no boxing or pinning is needed to build the vector; heterogeneous provider
-types erase to the same stream type. Each turn's own items arrive in that turn's order; interleaving
-between turns is unspecified, so a test asserts per-turn order and the total, not a merged sequence.
-Neither `Event` nor `CoreError` carries a session id — `select_all` cannot report which input an item
-came from — so the consumer tags each stream's items itself, for example `stream.map(|e| (session, e))`,
-before merging.
+Withdrawn before implementation. It existed to pin that `prompt` returns a `BoxStream` a consumer
+can put in a `Vec` and merge with `select_all`, which R23 now pins directly; as written it read as
+though core shipped fan-in, and it does not — merging N turns from N streams is the consumer's job,
+with N streams as the feature. The note that neither `Event` nor `CoreError` carries a session id,
+so a consumer tags items itself (`stream.map(|e| (session, e))`), stands as a comment on R23, since
+`select_all` cannot report which input an item came from. The heading carries no `Verify:` line
+because there is nothing left to cover; later requirements append at R25, never renumbered.
 
 ### R23: Core never spawns
 
@@ -347,13 +480,41 @@ turn — and the stream `prompt` returns is `Send + 'static`, checked at compile
 generic over `S: Stream + Send + 'static`, so a consumer can move it to another thread or hand it to a
 task runtime core has never heard of.
 
+A round's concurrent tool dispatch (R3) is the same task polling several futures, not a task per
+tool, so it does not contradict this.
+
+### R24: Provider-reported blocks are stored and replayed untouched
+
+Verify: test
+
+A round whose `Completed` message carries a `ContentBlock::Reasoning` (or a `Text` with a
+`signature` set) is appended with those blocks exactly as reported — same `text`, same `signature`,
+same `redacted`, same order — and a second `prompt` on that session sends them back to the provider
+unchanged. The fakes assert this by value: the bytes a provider handed core out of a signature come
+back byte-identical, because core neither rewrites nor drops them. This is the contract Anthropic
+enforces with a 400 on an altered thinking signature and Responses relies on for stateless
+multi-turn continuity; core cannot recompute either, so it must not touch them.
+
+Core never invents one. A round reported without reasoning blocks records no reasoning block, and
+`Event::Thinking` forwarding does not create stored text: only what `Completed` carried is recorded
+(R2).
+
 ## Out of scope
 
-Cancellation beyond drop (a cancel handle a consumer can invoke while holding the stream),
+Cancellation beyond drop (a cancel handle a consumer can invoke while holding the stream), which
+would also be the only way to record an *aborted* partial and so needs a `StopReason::Aborted` this
+issue has no way to set;
 wall-clock deadlines (bounding one needs an injected clock, so `max_calls` is the only guard this
-issue ships), retry and backoff, streaming tool-call *argument* deltas, token counting, subagents,
-MCP, parallel tool execution, on-disk storage formats, provider implementations, system-prompt
-management, configuration loading (`tau-config`, which does not exist yet), and any crate other than
+issue ships), retry and backoff, streaming tool-call *argument* deltas, token counting and `Usage`,
+subagents,
+MCP, image and document content parts (the `ContentBlock` enum is `#[non_exhaustive]` so these are
+additive, and no requirement here produces one), non-text tool results (a tool returns text; letting
+one return image blocks widens `Tool::call` and is the issue that ships a real tool), per-tool
+sequential dispatch (a `Tool` opt-out of concurrent execution for tools that mutate shared state;
+`pi` has it, and `tau-tools` does not exist yet), on-disk storage formats, provider implementations,
+system-prompt
+management, configuration loading (`tau-config`, which does not exist yet), compaction and any other
+derived replay view (issue #6), and any crate other than
 `tau-core`.
 
 `store` is `Mutex<S>` rather than `&mut self` because a streaming `prompt` takes the agent by shared
