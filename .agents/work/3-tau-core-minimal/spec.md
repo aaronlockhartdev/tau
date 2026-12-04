@@ -223,9 +223,8 @@ impl<P: Provider + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
 ```
 
 `Provider: Send + Sync` and `Tool: Send + Sync` are on the traits, not spelled out at each field,
-because `Agent` must be shareable to be `prompt`ed through an `Arc` (R22). `tools` is `Arc` rather
-than `Box` so a round's tool futures can own their tool and still be `'static` for the stream —
-verified on this toolchain.
+because `Agent` must be shareable to be `prompt`ed through an `Arc` (R22). `tools` holds
+`Arc<dyn Tool>`; R26 pins what that is for.
 
 A field a role does not use is empty: an empty `Vec` or `None`. Core
 does not reject nonsense combinations (a `Role::User` carrying a `ContentBlock::ToolCall`); an
@@ -649,6 +648,42 @@ does not run until it is polled. So a test that wants a turn to start under the 
 after the first poll; one that wants it under the new limit reloads before polling at all, and a
 `LimitReached` from that turn reports the new limit (R9).
 
+### R25: A poisoned lock does not end a turn
+
+Verify: test
+
+Poisoning either public lock — `Agent::store` or `Agent::config` — without changing what it guards
+leaves a later `prompt` yielding what it would have yielded otherwise: the turn's items, then `Answer`
+or exactly one `Err`. Not a panic, and not a third terminal outcome.
+
+Poison it the way that actually poisons, which differs per lock and is what makes the test writable:
+for `Agent::config` panic while holding the **write** guard, and for `Agent::store` the `Mutex` guard.
+A panicking *read* guard does not poison an `RwLock` — measured on this toolchain — so a recipe that
+poisoned `config` through `read()` would find an unpoisoned lock, pass against an implementation that
+`unwrap()`s, and prove nothing. A lock poisoned by a writer does fail a later `read()`, which is the
+state the turn must survive. Join the thread expecting `Err`, then drive a turn that is known to
+succeed against the same `Agent` and assert it yields its items and its terminal `Answer`: recovery is
+observed through what the turn yields, never by reading a guard. The fixture must not change what the
+lock guards, so the turn's expected outcome is the one from before the poison; an implementation that
+`unwrap()`s panics instead, which is the failure this asserts.
+
+### R26: A round naming one registered tool twice dispatches both calls
+
+Verify: test
+
+Register one tool. A round whose `Completed` message carries two calls naming it, with different
+`args`, dispatches both: the tool is entered twice, each entry receiving the `args` of its own call,
+and two `Role::Tool` results are stored in call order (R3). No call is dropped and none is answered
+with the other's arguments.
+
+This is what `tools: Vec<Arc<dyn Tool>>` is for, and it is the only requirement that constrains that
+field. `prompt` returns a `BoxStream<'static, _>`, so a round's futures must own their tool rather
+than borrow it, and one `Box<dyn Tool>` can be moved into one future — a second call to the same
+registration has nothing left to own. Measured on this toolchain that a *single* call's future is
+`'static` under `Box` exactly as under `Arc`, so `'static`-ness is not the axis and cloneable ownership
+is. A dispatcher that resolves names to an index and runs one future per registration would answer the
+second call with the first's result, or not at all.
+
 ## Out of scope
 
 Cancellation beyond drop (a cancel handle a consumer can invoke while holding the stream), which
@@ -681,22 +716,3 @@ elsewhere into a turn that stops yielding `Answer` or one `Err` (R19) with no fa
 Nothing here claims more than that: `prompt` calls are serialised only to the extent of each
 individual store operation, and running two turns on one `Agent` concurrently is not
 a requirement of this issue.
-
-### R25: A poisoned lock does not end a turn
-
-Verify: test
-
-Poisoning either public lock — `Agent::store` or `Agent::config` — without changing what it guards
-leaves a later `prompt` yielding what it would have yielded otherwise: the turn's items, then `Answer`
-or exactly one `Err`. Not a panic, and not a third terminal outcome.
-
-Poison it the way that actually poisons, which differs per lock and is what makes the test writable:
-for `Agent::config` panic while holding the **write** guard, and for `Agent::store` the `Mutex` guard.
-A panicking *read* guard does not poison an `RwLock` — measured on this toolchain — so a recipe that
-poisoned `config` through `read()` would find an unpoisoned lock, pass against an implementation that
-`unwrap()`s, and prove nothing. A lock poisoned by a writer does fail a later `read()`, which is the
-state the turn must survive. Join the thread expecting `Err`, then drive a turn that is known to
-succeed against the same `Agent` and assert it yields its items and its terminal `Answer`: recovery is
-observed through what the turn yields, never by reading a guard. The fixture must not change what the
-lock guards, so the turn's expected outcome is the one from before the poison; an implementation that
-`unwrap()`s panics instead, which is the failure this asserts.
