@@ -19,6 +19,9 @@ license = "MIT"
 #   over the pinned call futures plus `core::task::poll!` (a `poll_fn` inside an `async move` block
 #   polls the calls one after another, which is the serial behaviour R3 rejects) — and core never
 #   spawns, so `block_on` and any executor are absent too (R22).
+[lints]
+workspace = true
+
 [dependencies]
 async-trait = { workspace = true }
 futures-core = { workspace = true }
