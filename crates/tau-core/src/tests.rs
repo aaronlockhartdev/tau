@@ -2071,7 +2071,7 @@ fn the_store_is_never_held_across_a_provider_call() {
             self.shared
                 .log
                 .lock()
-                .unwrap()
+                .map_err(|poison| format!("Watching log lock poisoned: {poison:?}"))?
                 .push(format!("append {session}: {}", message.role == Role::User));
             Ok(())
         }
@@ -2079,7 +2079,7 @@ fn the_store_is_never_held_across_a_provider_call() {
             self.shared
                 .log
                 .lock()
-                .unwrap()
+                .map_err(|poison| format!("Watching log lock poisoned: {poison:?}"))?
                 .push(format!("read {session}"));
             Ok(Vec::new())
         }
@@ -2192,7 +2192,8 @@ fn an_answer_is_emitted_only_after_its_message_is_in_the_store() {
         fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
             self.inner.append(session, message)?;
             self.len.store(
-                self.inner.messages(session).unwrap().len(),
+                // Already `BoxError`, the trait's own failure channel, so `?` loses nothing here.
+                self.inner.messages(session)?.len(),
                 Ordering::SeqCst,
             );
             Ok(())
