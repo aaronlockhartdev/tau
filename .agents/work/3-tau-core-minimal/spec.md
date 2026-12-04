@@ -76,7 +76,8 @@ pub enum StopReason {
     ToolUse,
     /// Cut off by an output limit: its tool calls are not executed (R3).
     Length,
-    /// A provider-side failure. Set by core when the round's stream yielded `Err` (R20).
+    /// A round that ended in failure, with no answer reported: the stream yielded `Err`, or
+    /// ended cleanly without a `Completed` (R20). The only variant core sets itself.
     Error,
     /// Anything a provider reports that has no variant here, verbatim.
     Other(String),
@@ -115,8 +116,9 @@ pub enum Event {
     Thinking(String),                    // reasoning delta, forwarded as received
     ToolCall(ToolCall),                  // emitted at dispatch, so its arguments are complete
     ToolResult { id: String, content: String }, // what core sent back for that call
-    Answer { text: String, stop: StopReason },  // the recorded message's text and why it ended;
-                                                 // terminal, emitted after its append
+    Answer { text: String, stop: StopReason },  // the recorded message's text and its stop, or
+                                                 // EndTurn when it reported none; terminal, and
+                                                 // emitted after its append
 }
 
 #[async_trait::async_trait]
@@ -218,9 +220,9 @@ assistant message followed by one `Role::Tool` result per call in call order; th
 assistant message, once, last. A successful turn that used no tools (R1) records exactly two.
 
 The unit of persistence is a completed message. Nothing is appended per delta: a streamed round is
-recorded once, as the `Message` the provider reported in `Completed` and left unchanged by core,
-`Event::Text` or `Event::Thinking`. That includes a round whose stream failed, which is recorded as
-one assistant message carrying what had arrived (R20).
+recorded once, as the `Message` the provider reported in `Completed`, never one row per
+`Event::Text` or `Event::Thinking`. Core records that message unchanged. A round whose stream failed
+has no `Completed`, so core builds its one assistant message from what had arrived (R20).
 
 The user prompt is appended before the first budget check, which is why a turn ended by
 `LimitReached` still records it (R9), and why the only turn that records nothing at all is one
@@ -245,7 +247,10 @@ it runs them in: serially one call appends both its markers before the next appe
 is involved, and dispatch spawns no task of its own (R23).
 
 The `Role::Tool` results are appended **in the model's call order, whatever order the tools
-finished in**, so the provider's next request answers the calls in the order it made them. Every
+finished in**, so the provider's next request answers the calls in the order it made them. Witnessing
+that needs an asymmetric pair: two of the fakes above given the same pending count finish in poll
+order, so append order would match call order even for a dispatcher that appended as calls completed.
+Given two whose second call finishes first, the results still arrive first-then-second.
 dispatched call yields exactly one result and none yields two: success (R4), failure (R8), and an
 unknown name (R7) all produce one.
 
@@ -264,7 +269,7 @@ Verify: test
 The result is a `Role::Tool` message whose `tool_call_id` is the id the provider put on the call,
 and whose `content` is one `ContentBlock::Text` carrying what the tool returned.
 
-### R5: The loop re-asks the provider until a round has no tool calls
+### R5: The loop re-asks until a round leaves no call unanswered
 
 Verify: test
 
@@ -408,7 +413,8 @@ order as an `Event::Text` with its text unchanged, and every `ProviderEvent::Thi
 order as an `Event::Thinking` with its text unchanged; `Event::Answer` carries the text and the
 `stop` of the message the answering round reported. Core stops polling a provider stream at its
 `Completed` and treats a stream that ends cleanly without one as a failed round, so a provider
-cannot end a round by returning `Ok(None)`.
+cannot end a round by returning `Ok(None)`. Such a round has no provider error behind it, so core
+authors the text: `provider stream ended without a completed message`. It records as R20 describes.
 
 Every call that reaches the dispatch step, including one naming no registered tool and one in a
 `Length` round, appears as `Event::ToolCall` with its arguments already complete. In a round of
