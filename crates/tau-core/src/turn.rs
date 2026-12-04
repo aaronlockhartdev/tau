@@ -209,22 +209,24 @@ pub(crate) fn partial_message(arrived: &str) -> Message {
 /// Run a round's calls together and give back their result texts **in call order** (R3, R26).
 ///
 /// Each job owns its `Arc<dyn Tool>` and its `args`, which is what lets one registration carry two
-/// calls of the same tool (R26); results are read back by index, so a call that finished second is
-/// still the second answer the model reads (R3).
+/// calls of the same tool (R26); a call's answer is read back at the call's own position, so one that
+/// finished second is still the second answer the model reads (R3).
 async fn dispatch_round<P: Provider, S: SessionStore>(
     agent: &Arc<Agent<P, S>>,
     calls: &[ToolCall],
     truncated: bool,
 ) -> Vec<String> {
-    // `answered` holds the text for a call that needs no tool: a truncated round's, or R7's.
+    // `answered` holds the text for a call that needs no tool: a truncated round's, or R7's. A slot
+    // left empty is a call that has a job, and it is the next job pushed — so the empty slots, read
+    // in call order, line up with `dispatch_all`'s results in job order, and no stored index joins
+    // them.
     let mut answered: Vec<Option<String>> = (0..calls.len()).map(|_| None).collect();
-    // Where each call's job sits in `jobs`, so its result can be read back at the call's own index.
-    let mut job_of: Vec<Option<usize>> = (0..calls.len()).map(|_| None).collect();
     let mut jobs: Vec<Job> = Vec::new();
-    for (index, call) in calls.iter().enumerate() {
+    // Both sides come from `calls`, so the zip is the same length as `calls` by construction.
+    for (slot, call) in answered.iter_mut().zip(calls) {
         if truncated {
             // A truncated round never looks the name up, so this text wins over R7's (R3).
-            answered[index] = Some(TRUNCATED_ANSWER.to_string());
+            *slot = Some(TRUNCATED_ANSWER.to_string());
             continue;
         }
         // Exact string equality against `spec().name`, first registration wins (R3).
@@ -235,20 +237,20 @@ async fn dispatch_round<P: Provider, S: SessionStore>(
         {
             let tool = Arc::clone(tool);
             let args = call.args.clone();
-            job_of[index] = Some(jobs.len());
             jobs.push(Box::pin(async move { tool.call(&args).await }));
         } else {
-            answered[index] = Some(format!("no such tool: {}", call.name));
+            *slot = Some(format!("no such tool: {}", call.name));
         }
     }
 
-    let ran = dispatch_all(jobs).await;
+    // Consumed in order: `jobs` gained one entry per empty slot, in call order, so the next result is
+    // always the current call's.
+    let mut ran = dispatch_all(jobs).await.into_iter();
     answered
-        .iter_mut()
-        .zip(job_of.iter())
-        .map(|(slot, job)| match slot.take() {
+        .into_iter()
+        .map(|slot| match slot {
             Some(text) => text,
-            None => match &ran[job.expect("a call with no text has a job")] {
+            None => match ran.next().expect("a call with no text has a job") {
                 // A tool's error text *is* its answer: fed back to the model (R8), not the end of
                 // the turn (R14).
                 Ok(text) => text.clone(),

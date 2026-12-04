@@ -195,20 +195,23 @@ pub(crate) type Job = Pin<Box<dyn Future<Output = Result<String, BoxError>> + Se
 ///
 /// This is what lets the loop answer R3: a `for call in calls { … call.await }` runs one tool at a
 /// time, and a witness that records `start` on its first poll and `end` on its last then reads
-/// `start, end, start, end` — the interleaving the requirement rejects. Indexing the results back
-/// into job order is separately what keeps them in the model's call order whatever order the tools
-/// finished in. Neither step spawns, so all of it runs on the polling thread (R22).
+/// `start, end, start, end` — the interleaving the requirement rejects. Pairing each job with its own
+/// result slot, then handing the slots back in order, is separately what keeps the answers in the
+/// model's call order whatever order the tools finished in. Neither step spawns, so all of it runs on
+/// the polling thread (R22).
 pub(crate) async fn dispatch_all(mut jobs: Vec<Job>) -> Vec<Result<String, BoxError>> {
+    // One slot per job, and the two vectors are the same length by construction: the slots are sized
+    // from `jobs` and `jobs` is never grown afterwards, so the zip below binds every job to a slot.
     let mut results: Vec<Option<Result<String, BoxError>>> =
         (0..jobs.len()).map(|_| None).collect();
     std::future::poll_fn(|cx| {
         let mut pending = 0usize;
-        for (index, job) in jobs.iter_mut().enumerate() {
-            if results[index].is_some() {
+        for (job, slot) in jobs.iter_mut().zip(results.iter_mut()) {
+            if slot.is_some() {
                 continue;
             }
             match Future::poll(job.as_mut(), cx) {
-                Poll::Ready(value) => results[index] = Some(value),
+                Poll::Ready(value) => *slot = Some(value),
                 Poll::Pending => pending += 1,
             }
         }
