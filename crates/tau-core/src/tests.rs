@@ -2180,38 +2180,25 @@ fn a_turn_runs_its_provider_and_its_tools_on_the_driving_thread() {
 
 #[test]
 fn an_answer_is_emitted_only_after_its_message_is_in_the_store() {
-    // R1: a consumer that reads the store on seeing `Answer` must never race the loop. Checked by
-    // reading from inside the round: the `Answer` item is only handed over once the append is done,
-    // so a store that reports its own length proves the order.
-    #[derive(Default)]
-    struct Counting {
-        inner: MemoryStore,
-        len: AtomicUsize,
-    }
-    impl SessionStore for Counting {
-        fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
-            self.inner.append(session, message)?;
-            self.len.store(
-                self.inner.messages(session).unwrap().len(),
-                Ordering::SeqCst,
-            );
-            Ok(())
-        }
-        fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError> {
-            self.inner.messages(session)
-        }
-    }
+    // R1: a consumer that reads the store on seeing `Answer` must never race the loop.
+    //
+    // Two halves, and only the second can see the ordering. The answering emission is the terminal
+    // item, and `Tx::finish` does not park (see `crate::stream`), so the poll that hands `Answer`
+    // over also runs whatever the loop does next: a loop that emitted first and appended after had
+    // finished appending before the consumer was given the item. The read below is therefore the
+    // consumer's view — the message is there, and it goes red if the append is skipped, moved past
+    // the end of the turn, or handed over through a parking emit (which is what lets a consumer
+    // read between the item and the write) — while the refused append is what the order itself
+    // shows up in.
     let (provider, _probe) = Scripted::answering("recorded");
-    let store = Counting::default();
-    let len = Arc::new(AtomicUsize::new(0));
-    // Read the counter through the store it lives in by snapshotting at drain time.
-    let handle = agent(provider, store, DEFAULT_MAX_CALLS, vec![]);
+    let handle = agent(provider, MemoryStore::default(), DEFAULT_MAX_CALLS, vec![]);
     let mut stream = handle.prompt("s", "store first");
     let mut seen_answer_with = None;
     loop {
         match poll_stream(&mut stream) {
             Poll::Ready(Some(Ok(Event::Answer { .. }))) => {
-                seen_answer_with = Some(transcript(&handle, "s").len());
+                // The witness: the store read happens with the item in hand, not after the drain.
+                seen_answer_with = Some(transcript(&handle, "s"));
             }
             Poll::Ready(Some(_)) => {}
             Poll::Ready(None) => break,
@@ -2220,8 +2207,40 @@ fn an_answer_is_emitted_only_after_its_message_is_in_the_store() {
     }
     assert_eq!(
         seen_answer_with,
-        Some(2),
+        Some(vec![
+            user("store first"),
+            assistant(vec![text("recorded")], Some(StopReason::EndTurn)),
+        ]),
         "the answer's own message is already stored when the event is handed over"
     );
-    assert_eq!(len.load(Ordering::SeqCst), 0, "unused counter kept honest");
+
+    // The half that cannot be satisfied by an emitting-first loop: the answering append is refused,
+    // so the answer exists only as an event, and R1's order says the consumer never sees it. Appends
+    // in order: 0 the prompt, 1 the answering assistant message.
+    let store = Failing {
+        fail_append_at: vec![1],
+        ..Failing::new()
+    };
+    let (provider, probe) = Scripted::answering("nowhere to go");
+    let handle = agent(provider, store, DEFAULT_MAX_CALLS, vec![]);
+    let items = drain(handle.prompt("s", "an answer with nowhere to go"));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, Ok(Event::Answer { .. }))),
+        "an answer that was never appended must not be handed over: {items:?}"
+    );
+    assert!(
+        matches!(
+            items.last().unwrap().as_ref().err(),
+            Some(CoreError::Storage(_))
+        ),
+        "the refused append is the turn's one error"
+    );
+    assert_eq!(probe.started(), 1, "the turn ended at the failed write");
+    assert_eq!(
+        transcript(&handle, "s"),
+        vec![user("an answer with nowhere to go")],
+        "the prompt stays and the unwritable answer is absent"
+    );
 }
