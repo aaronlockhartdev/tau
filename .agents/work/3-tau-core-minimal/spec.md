@@ -22,7 +22,7 @@ the one that loses the least information, and the losses are named.
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
 | crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. The harness shares `serde_json` and `futures` with core through `[workspace.dependencies]`, so its `json!` literals are the same type core's fields take and its `block_on` and `select_all` are the same futures the surface names; see the re-exports below. `futures` needs `default-features = false, features = ["std", "executor", "async-await"]` — bare `default-features = false` has neither `futures::executor` nor `futures::stream::select_all`. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
-| loop-call limit | `Agent::max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. |
+| loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries (R25); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
 | streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` whose last item is `Answer`. | A consumer merging several turns needs `Stream`, which composes through `select_all`; a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
 | message content | **`Vec<ContentBlock>`**, not `String`. | All three providers accept non-text parts in a user message today (Chat Completions `image_url`/`input_audio`/`file`; Responses `input_image`/`input_file`; Anthropic image and document blocks), and an assistant round interleaves text, reasoning, and calls in the order the model produced them. A `String` cannot hold either, and every requirement would have to break to add it later. |
 | reasoning | **A `ContentBlock` variant with an opaque signature core never interprets.** | This is not provider-internal, which was my earlier position and is wrong. Anthropic `thinking` blocks carry a `signature` that must be "pass[ed] back unchanged in multi-turn and tool-use conversations"; altering or dropping it is a 400 `invalid_request_error`. Responses `reasoning` items carry `id` and `encrypted_content`, needed for stateless multi-turn continuity. Core's job is to move those bytes untouched: append what the provider reported, replay what was stored. |
@@ -123,6 +123,9 @@ pub enum Event {
 
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync {
+    /// A provider applies back-pressure: read the next SSE frame on demand, or
+    /// bridge through a *bounded* channel. It must not buffer unbounded frames behind
+    /// the stream — core is pull, so a slow consumer stalls the poll, not core's queue.
     async fn complete(&self, req: &CompletionRequest)
         -> Result<BoxStream<'static, Result<ProviderEvent, BoxError>>, BoxError>;
 }
@@ -159,22 +162,36 @@ pub use serde_json::Value;                  // the harness names this, never the
 pub use futures_core::stream::BoxStream;    // an impl of Provider names this in its signature
 pub use async_trait::async_trait;           // ditto for the attribute on its `impl` blocks
 
+/// Turn-scoped configuration, reloadable at turn boundaries (R25). `#[non_exhaustive]` with
+/// a `new` that names the budget and NO `Default`, so no construction path supplies a budget
+/// behind a caller's back (R16). Adding a field here is additive.
+#[non_exhaustive]
+pub struct Config { pub max_calls: u32 }
+impl Config { pub fn new(max_calls: u32) -> Self { Self { max_calls } } }
+
 pub struct Agent<P: Provider, S: SessionStore> {
     pub provider: P,
     pub store: std::sync::Mutex<S>,               // interior-mutable: prompt streams, so it takes &self
     pub tools: Vec<std::sync::Arc<dyn Tool>>,
-    pub max_calls: u32,
+    pub config: std::sync::RwLock<Config>,  // read once at the start of each prompt (R25)
 }
 
 impl<P: Provider, S: SessionStore> Agent<P, S> {
     /// No default is applied: the caller names the budget, typically `DEFAULT_MAX_CALLS`.
-    pub fn new(provider: P, store: S, max_calls: u32) -> Self {
-        Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), max_calls }
+    pub fn new(provider: P, store: S, config: Config) -> Self {
+        Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), config: std::sync::RwLock::new(config) }
     }
+
+    /// Swap configuration. Takes effect from the NEXT `prompt`; an in-flight turn keeps the
+    /// snapshot it started with (R25).
+    pub fn set_config(&self, config: Config) { *self.config.write().unwrap() = config; }
 }
 
+// Bounds stronger than `new`'s on purpose: `prompt` returns a `BoxStream<'static, _>` that
+// captures `Arc<Self>`, so `Self: 'static` (hence `P: 'static`), and R23 asserts that stream is
+// `Send`. Construction and plain field access need neither, so `new` stays in the looser block.
 impl<P: Provider + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
-    /// One user turn, as a stream: no work until first polled, ends with `Answer` or one `Err`.
+    /// One user turn, as a stream:
     pub fn prompt(self: &std::sync::Arc<Self>, session: &str, text: &str)
         -> BoxStream<'static, Result<Event, CoreError>>;
 }
@@ -305,7 +322,7 @@ text.
 
 Verify: test
 
-With `max_calls` set to *n* against a provider that always asks for a tool, the stream ends with
+With `config.max_calls` set to *n* against a provider that always asks for a tool,
 `Err(CoreError::LimitReached { calls: n })` and exactly *n* requests reach the provider; the
 *n* + 1-th is never attempted. The budget counts every call to `Provider::complete`, including the
 final answering call, and `calls` is the configured limit. The limit is checked before
@@ -373,10 +390,11 @@ test can still read back what was recorded and see exactly that.
 
 Verify: manual
 
-`Agent::new` takes `max_calls` as an argument and there is no construction path that supplies one
-behind the caller's back: no `Default` for the budget and no two-argument constructor.
-`DEFAULT_MAX_CALLS` exists for a caller to pass and nothing further is claimed of it; R9 covers
-behaviour at any named limit. Manual because the claim is the absence of a constructor, which no
+`Agent::new` takes a `Config` whose `new` names `max_calls`, and there is no construction path
+that supplies a budget behind the caller's back: `Config` has no `Default`, `Config::new` requires
+the number, and there is no shorter constructor. `DEFAULT_MAX_CALLS` exists for a caller to pass
+and nothing further is claimed of it; R9 covers behaviour at any named limit. Manual because the
+claim is the absence of a defaulted construction path, which no
 nextest test can assert.
 
 ### R17: The loop never synthesises a `Role::System` or `Role::Developer` message
@@ -507,13 +525,26 @@ Core never invents such a block. A round reported without reasoning blocks recor
 and `Event::Thinking` forwarding does not create stored text: only what `Completed` carried is
 recorded (R2).
 
+### R25: Configuration reloads at turn boundaries, never mid-turn
+
+Verify: test
+
+`prompt` reads `config` once, at the start of the turn, and uses that snapshot for its whole life.
+Calling `set_config` after a turn's stream has begun does not change the running turn: a turn
+started with `max_calls = 8` still ends after 8 provider calls if `set_config(Config::new(1))`
+lands mid-turn, and only a *later* `prompt` sees the new value. This is what keeps R9's "limit
+reached after *n* calls" deterministic regardless of when a reload lands. A turn never begun (a
+stream never polled) reads the config current when it is first polled.
+
 ## Out of scope
 
 Cancellation beyond drop (a cancel handle a consumer can invoke while holding the stream), which
 would also be the only way to record an *aborted* partial and so needs a `StopReason::Aborted` this
 issue has no way to set;
 wall-clock deadlines (bounding one needs an injected clock, so `max_calls` is the only guard this
-issue ships), retry and backoff, streaming tool-call *argument* deltas, token counting and `Usage`,
+issue ships), retry and backoff — including any `tool_retries`, which is a per-`Tool` property (a
+non-idempotent tool must never be re-run) and so belongs on `Tool`, not in the turn-wide `Config`;
+streaming tool-call *argument* deltas, token counting and `Usage`,
 subagents,
 MCP, image and document content parts (the `ContentBlock` enum is `#[non_exhaustive]` so these are
 additive, and no requirement here produces one), non-text tool results (a tool returns text; letting
