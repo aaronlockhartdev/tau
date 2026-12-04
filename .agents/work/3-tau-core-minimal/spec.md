@@ -20,7 +20,7 @@ the one that loses the least information, and the losses are named.
 | --- | --- | --- |
 | async vs sync | **Async traits, through `async_trait`.** `Provider` and `Tool::call` are `async`; `prompt` returns a `BoxStream`. | Two reasons, both measured. `Stream` is the shape that composes, which is what a consumer running several turns concurrently needs. And an AFIT (`-> impl Future`) trait is **not** `dyn` compatible — `error[E0038]` for `Box<dyn Provider>`, `Vec<Box<dyn Provider>>`, and `Vec<Box<dyn Provider + 'static>>` alike — so a provider chosen at runtime needs the boxed futures `async_trait` emits. Acceptance tests stay plain `#[test]` driving futures with `futures::executor::block_on`. |
 | dependencies | **`thiserror`, `serde_json`, `futures-core`, `futures-util`, `async-stream`, `async-trait`.** | The first two remove code rather than add it: the `Display`/`Error` impls `CoreError` needs are otherwise hand-written, and every provider hands us parsed JSON, so a `String` there means each adapter reparses the same bytes. `futures-core` supplies `Stream`/`BoxStream`, `futures-util` (`default-features = false`) supplies `StreamExt::next`, `async-stream` writes the turn loop as a generator, and `async-trait` is the `dyn` shim above — it adds one lockfile entry, its own. |
-| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Measured here: that pair builds `block_on(async { stream.next().await })` and `select_all` on 12 lockfile entries; adding `async-await` costs 5 more for nothing the harness uses. |
+| crates | **`crates/tau-core` is the core.** The root `tau` package stays the workspace anchor and the acceptance harness (`tests/acceptance/`), depending on `tau-core` as a `dev-dependency`. | Issue #3 names `tau-core`, and the root manifest already says members land under `crates/`. Versions are shared through `[workspace.dependencies]` so the harness's `json!` literals are the same `serde_json::Value` core's fields take. The harness declares its own `serde_json` and `futures` dev-dependencies rather than reaching through core: core re-exports `Value`, `BoxStream`, and `async_trait` because a `Provider` impl's own signature names them, and deliberately does not re-export `block_on` or `select_all` — those are harness tools, and a harness that picked them up through core would keep compiling when the dependency it really relies on was gone. `futures` needs `default-features = false, features = ["std", "executor"]`: bare `default-features = false` has no `futures::executor`, and `executor` is what brings `block_on`, while `StreamExt::next` and `stream::select_all` sit under `std` alone. Verified here by compilation: that pair builds `block_on`, `StreamExt::next`, `stream::select_all` and `future::join_all`. What it does not give is the `join!` and `select!` macros, which need `async-await`, so an `_R3` author who reaches for `futures::join!` adds that feature and says so in the dependency comment. |
 | `tau-storage`, `tau-providers` | **Deferred** to the issues that add a real backend or a real provider. Core ships `MemoryStore` only. | A crate with one trait and no implementation is a directory, not a subsystem. |
 | loop-call limit | `Agent::config.max_calls`, named at construction; exceeding it errors. | A runaway loop must stop by default. The number is configuration, so core never supplies one implicitly; `DEFAULT_MAX_CALLS` is the value we suggest callers pass, and `tau-config` owns where it comes from once that crate exists. `Config` is the seam for every turn-scoped knob and reloads at turn boundaries (R24); `tool_retries` is deliberately NOT in it — retry is a per-`Tool` property, since a tool that already ran its side effect must never be re-run, so that knob belongs on `Tool` in the issue that ships one, not on the agent. |
 | streaming | **Pull.** `Provider::complete` resolves to a stream of `ProviderEvent`, and `prompt` returns a `BoxStream` of `Event` ending in `Answer` or exactly one `Err` (R19). | `Stream` is the shape that composes and that a consumer can move between threads (R22); a callback has no such combinator. The cost is that pull hands the consumer the turn's progress (R21): a turn nobody reads makes no progress. |
@@ -37,8 +37,10 @@ the one that loses the least information, and the losses are named.
 ## Public surface
 
 The shape the requirements below are asserted through. Names may change; the observable behaviour
-may not. One requirement id may be covered by more than one test — the harness matches on the id, so a
-requirement that pins several observables (R3, R19, R22) is expected to yield several `#[test]`
+may not. `conventions-acceptance` asks for one requirement per behaviour, and R3, R19 and R22 each
+pin several observables under one heading. That is a deliberate waiver, not an oversight: ids never
+renumber, so splitting one observable out would strand it under an id far from the behaviour it
+completes. The harness matches tests on the id, so those three are expected to yield several `#[test]`
 functions rather than one asserting everything at once.
 
 ```rust
@@ -186,8 +188,8 @@ impl<P: Provider, S: SessionStore> Agent<P, S> {
         Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), config: std::sync::RwLock::new(config) }
     }
 
-    /// Swap configuration. Takes effect from the NEXT `prompt`; an in-flight turn keeps the
-    /// snapshot it started with (R24).
+    /// Swap configuration. Takes effect on the next turn's first poll; a turn already polled keeps
+    /// the snapshot taken on its first poll (R24).
     pub fn set_config(&self, config: Config) { *self.config.write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = config; }
 }
@@ -250,10 +252,10 @@ recorded once, as the `Message` the provider reported in `Completed`, never one 
 has no `Completed`, so core builds its one assistant message from what had arrived (R20).
 
 The user prompt is appended before the first budget check, which is why a turn ended by
-`LimitReached` still records it (R9), and why an abandoned turn that was never polled (R21) and a
-a turn whose user-prompt append failed (R15), and a turn whose start-of-turn `messages` read failed
-(R15) are the ways a transcript ends up empty; each is asserted where it is defined, and no
-requirement here claims that list is exhaustive.
+`LimitReached` still records it (R9). A transcript ends up empty when the stream `prompt` returned is
+dropped before its first poll (R21), when the user-prompt append fails (R15), or when the start-of-turn
+`messages` read fails (R15); each is asserted where it is defined, and no requirement here claims that list is
+exhaustive.
 
 After the stream ends — with `Answer`, or with `Provider`, `Storage`, or `LimitReached` — `messages`
 holds exactly what was appended up to that point. The exception is a failed append itself: a user
@@ -560,14 +562,15 @@ Verify: test
 
 `prompt` copies `config` out of its `RwLock` once, on the turn's first poll (R21: a turn does no work
 until its stream is polled, and copying is no work), and uses that snapshot for the turn's whole life.
-Calling `set_config` after a turn's stream has begun does not change the running turn: a turn
-started with `max_calls = 8` still ends after 8 provider calls if `set_config(Config::new(1))`
-lands mid-turn, and only a *later* `prompt` sees the new value. This is what keeps R9's "limit
-reached after *n* calls" deterministic regardless of when a reload lands. A turn never begun (a
-stream never polled) reads the config current when it is first polled, and a `set_config` landing
-between the `prompt` call and that first poll is therefore seen by the turn. The snapshot is taken on
-the first poll and not inside `prompt` because `prompt` is a generator whose body does not run until
-it is polled; a test that wants a turn to start under the old limit must reload before the first poll.
+A reload that lands *mid-turn* — after the turn's first poll, before its stream ends — does not
+change the running turn: a turn whose first poll happened under `max_calls = 8` still ends after 8
+provider calls if `set_config(Config::new(1))` lands after that poll, and only a *later* `prompt`
+sees the new value. That is what keeps R9's "limit reached after *n* calls" deterministic regardless
+of when a reload lands; the writable program is one `stream.next()`, then `set_config`, then drain.
+A `set_config` landing between the `prompt` call and the first poll *is* seen by the turn, because
+the snapshot is taken on the first poll and not inside `prompt` — `prompt` is a generator whose body
+does not run until it is polled. So a test that wants a turn to start under the old limit reloads
+after the first poll; one that wants it under the new limit reloads before polling at all.
 
 ## Out of scope
 
