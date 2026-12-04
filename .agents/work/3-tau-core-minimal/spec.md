@@ -177,7 +177,7 @@ pub struct Agent<P: Provider, S: SessionStore> {
 }
 
 impl<P: Provider, S: SessionStore> Agent<P, S> {
-    /// No default is applied: the caller names the budget, typically `DEFAULT_MAX_CALLS`.
+    /// No default is applied: the caller names the budget, typically `Config::new(DEFAULT_MAX_CALLS)`.
     pub fn new(provider: P, store: S, config: Config) -> Self {
         Self { provider, store: std::sync::Mutex::new(store), tools: Vec::new(), config: std::sync::RwLock::new(config) }
     }
