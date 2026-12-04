@@ -38,8 +38,10 @@ the one that loses the least information, and the losses are named.
 
 The shape the requirements below are asserted through. Names may change; the observable behaviour
 may not. `conventions-acceptance` asks for one requirement per behaviour, and R3, R19 and R22 each
-pin several observables under one heading. That is a deliberate waiver, not an oversight: ids never
-renumber, so splitting one observable out would strand it under an id far from the behaviour it
+pin several observables under one heading. That is a deliberate waiver, not an oversight: once a test
+names an id it never renumbers, so splitting one observable out would strand it under an id far from
+the behaviour it completes. Ids did move before any test referenced one — withdrawing a heading in
+`6cc93fc` pulled R23–R25 down a place — and that was free only because nothing pointed at them yet.
 completes. The harness matches tests on the id, so those three are expected to yield several `#[test]`
 functions rather than one asserting everything at once.
 
