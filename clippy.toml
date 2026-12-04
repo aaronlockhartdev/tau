@@ -1,0 +1,18 @@
+# Clippy's tool config — knob values only. Lint *levels* live in `[workspace.lints]` in
+# Cargo.toml; nothing here changes which lints run.
+#
+# Clippy finds this file by walking up from the crate being linted, so one copy at the
+# workspace root governs every member. Verified on this toolchain: a key clippy does not
+# know is a hard error (`unknown field name`) rather than being ignored, which is why the
+# file stays short — a typo here fails the build instead of quietly doing nothing.
+#
+# The tests are where `unwrap`, `expect`, `panic!` and indexing carry an assertion's
+# meaning: `x.unwrap()` says "this must be present" and reddens with the value, which a
+# `?`-propagating rewrite would not. Suppressed per-context rather than per-repo, so
+# production code keeps paying for all of them. Note that these five keys do *not* cover
+# `unwrap_in_result` — that lint is not test-aware, so its hits are fixed, not excused.
+allow-dbg-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
