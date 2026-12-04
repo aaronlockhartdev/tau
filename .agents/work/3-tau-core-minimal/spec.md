@@ -261,8 +261,9 @@ Verify: test
 A `SessionStore` whose `append` or `messages` returns `Err` makes the stream yield one
 `Err(CoreError::Storage)` whose `source()`, `Display`-ed, equals that error text, and end. No
 provider call follows a failed user-prompt append, and nothing already recorded is removed: a
-failure on a round's assistant append leaves the prompt and earlier rounds, and a failure on a
-tool result's append leaves that round's assistant message too.
+failure on any assistant append — a round's or the answering one, which then emits no
+`Event::Answer` (R1) — leaves the prompt and earlier rounds, and a failure on a tool result's
+append leaves that round's assistant message too.
 
 ### R16: The default provider-call budget is 8
 
@@ -293,9 +294,10 @@ Verify: test
 For a stream drained to its end: the stream ends either with `Event::Answer` or with exactly one
 `Err`, never both and nothing after the end; every `ProviderEvent::Text` the provider emitted
 appears in order as an `Event::Text` with its text unchanged; and `Event::Answer` carries the
-concatenation of the deltas of the answering round. Each call core dispatches appears as
-`Event::ToolCall`, its arguments already complete, followed by the `Event::ToolResult` carrying that
-call's id. A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so
+concatenation of the deltas of the answering round. Every call that reaches the dispatch step,
+including one naming no registered tool, appears as `Event::ToolCall` with its arguments already
+complete, followed by the `Event::ToolResult` carrying that call's id and R7's text for an unknown
+name. A turn that ends in `Err` ends at that `Err`: a round that failed dispatched nothing, so
 its calls produced no `ToolCall` event at all (R20), and the only way a `ToolCall` reaches a consumer
 without its `ToolResult` following is a `Storage` failure on that result's append (R15).
 
