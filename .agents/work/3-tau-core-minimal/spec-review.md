@@ -1,11 +1,12 @@
 # Spec review — issue #3
 
-Artifact: `spec.md` at `70b6329` (branch `issue-3`). 25 requirements, all `Verify: test` — R16 moved
+Artifact: `spec.md` at `ecdea8e` (branch `issue-3`). 25 requirements, all `Verify: test` — R16 moved
 out of `manual` at round five, so no requirement carries a recorded manual verdict.
 
 ## Verdict
 
-**Fail**, on the round that read `20794ad`. One blocker: R9 pinned `CoreError::LimitReached { calls }`
+**Fail** at every round so far, the last of them reading `91e7e22`; the paragraphs below narrate the
+rounds in order, so this one describes the round that read `20794ad`.
 to the `Config` passed to `Agent::new` while R24 made the turn's first-poll snapshot authoritative, so
 the `_R24` pre-poll test had no determined expected value. Also five wording defects and three nits, each
 verified against the file before being applied, and two of them — the dependency count and a mangled
@@ -23,6 +24,29 @@ commit about `ToolCall` additivity. R25 was added for the recovery promise, maki
 reopen: the requirements are assertable from the document alone, and the two shapes a test author most
 easily gets wrong — when a round's message is recorded, and when a turn's config snapshot is taken —
 each have one definition and one program.
+
+Round six read `91e7e22` (`alias/brains`, a fresh agent rather than a resumed one, since a reviewer
+re-reading its own list grades that list instead of the document). Verdict fail, four blockers, and the
+class shifted again: not witnesses this time but *pairs of requirements naming different outcomes for
+one sequence* — R3 and R7 both mandating text for a truncated round naming an unknown tool; R17's
+"first request holds the prompt and nothing else" colliding with R5's replay once R9 has let a session
+fill; R16's fixtures being unable to see a constructor they do not name; and R19's tail orphans needing
+a store guarantee — `append` returning `Err` must leave the session unchanged — that the trait never
+made, so core, having no rollback, could not keep transcript and event stream in agreement. The R25
+recipe repeated round five's defect and I caught it by measurement rather than argument: a panicking
+read guard does not poison an `RwLock`, so the prescribed program would pass against an `unwrap()`
+implementation. Write-guard poisoning and the `Mutex` case are both measured here, as are the two
+negative diagnostics (E0061 arity, E0599 missing `Default`), which the previous text collapsed into one
+code it had only half-remembered.
+
+Two errors were in the prompt I sent that reviewer, recorded so this round's findings are weighted
+accordingly: I described the consumer harness as having no trait implementations when it implements
+`Provider` and `Tool`, and I restated a lockfile-count claim this artifact had already retracted above.
+Neither invalidates a finding — none rests on either — but a future round should be handed the tree's
+state rather than my recollection of it. The reviewer's own loop judgement was to stop independent
+prose review after these corrections and write acceptance tests, on the grounds that R1–R25 are
+contiguous, each carries one `Verify` line, and the two programs it was asked to check (R24's
+first-poll gate, R22's per-poll thread witness) are writable against the declared surface.
 
 Reviewing happened in passes by agents that did not write the spec, and the author checked every
 finding against the file before applying it. Two artifacts exist (`2b8cc07`, then its rewrite
