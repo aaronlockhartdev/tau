@@ -147,6 +147,16 @@ was named. Re-verified at this head: extraction plus that one substitution is `c
 (warnings only), and this is the gate the skeleton is built against. This caught what lint cannot: a
 replacement once left prose inside the `rust` block, and rumdl does not read fences. Extraction and
 `cargo check` are part of this stage from that point on.
+
+That gate compiled the library alone, which was not enough: at `df3feb2` it passed while the surface
+carried `#[non_exhaustive] pub struct ToolCall` with no constructor — legal in-crate, `E0639` for the
+harness, which is a separate crate — and while `MemoryStore` never implemented `SessionStore`, so
+`Agent::new(..., MemoryStore::default(), ...)` failed to compile for every test that builds an agent.
+Neither is visible from inside the crate. The gate is now two-stage: the surface block as a library,
+then a second crate that depends on it as a dev-dependency and does what a `_R3`/`_R19` test must —
+implement `Provider` and `Tool`, build a `ToolCall` and a four-field `Message`, call `Agent::new` with
+`MemoryStore`, and drive the stream with `StreamExt::next`. That consumer build is what caught both.
+
 - Behaviour that was in question was prototyped in a scratch crate on this toolchain rather than
   argued: drop-cancellation, `Send + 'static`, thread identity across a turn, `max_calls == 0`
   recording the prompt, the two `PoisonError::into_inner` recoveries, and the `futures` feature set
