@@ -23,9 +23,13 @@
 ## Constraints
 
 - `tests/acceptance/r16_compile.rs` compiles scratch crates against `crates/tau-core` and asserts
-  diagnostics (E0061 for `Agent::new` arity, E0599 for `Config::default`), so a convenience
-  constructor, a fourth `new` parameter, or a re-export the fixtures need breaks a test that never
-  calls that code. It is the cheapest place a surface change goes red.
+  diagnostics (E0061 for `Agent::new` arity, E0599 for `Config::default`), so a changed `Agent::new`
+  signature or a re-export the fixtures name breaks a test that never runs that code. It is the
+  cheapest place a surface change goes red — over those two names only. Its own header, on
+  `every_agent_names_its_own_provider_call_budget_R16`, says a hypothetical `Agent::with_defaults`
+  *defeats* R16's promise that every agent names its own budget while leaving all three fixtures
+  passing, so a budget-free constructor is a review question with no red test behind it and R16 is the
+  citation for refusing one.
 - The `Display` contract is *not* among those diagnostics: giving a `CoreError` variant an empty
   `#[error("")]` passes all 60 acceptance tests. Only
   `every_core_error_variant_renders_distinct_non_empty_text` in `src/tests.rs` fails, so a change
@@ -61,11 +65,25 @@
 - A round that fails mid-stream still records exactly one `Role::Assistant` message carrying the
   text that arrived, with `stop == StopReason::Error`, and dispatches none of the calls it
   announced (`_R20` in `tests/acceptance/failures.rs`).
-- Open fixture gaps — their green is not coverage of these: transcript reads go through an inherent
-  method no test calls as a `SessionStore` trait call; `SharedStore`'s own `SessionStore` contract is
-  untested, so store-level behaviour is asserted only through `MemoryStore`; and
-  `ProviderProbe::set_on_request` runs its hook inside the provider-state guard, so a hook that
-  touches the probe self-deadlocks rather than witnessing anything.
+- A panic through `Tool::call` is outside the requirements and nothing catches it: R14 makes a tool's
+  `Err` that call's answer, and an unwind is not an `Err`. Measured with a registered tool that
+  `panic!`s: the panic escapes the poll that dispatches it, and that stream hands back nothing further
+  — every re-poll unwinds again inside the turn body — so a consumer that catches one drops the stream
+  instead of retrying it. Neither public lock is left poisoned and the next `prompt` on the same
+  `Agent` runs its turn: the store holds exactly what persistence appended before dispatch (R2), the
+  round's assistant `ToolCall` message with no `Role::Tool` result beside it — a transcript a provider
+  rejects on replay, which is why `partial_message` in `src/turn.rs` refuses the same orphan for a
+  failed round (R20). Were panics ever in scope, the fix is catching the unwind at the dispatch
+  boundary and answering it the way R8 answers an `Err`; re-running the call re-enters a tool that
+  never reported `Err`, so a retry is not recovery. R25 is the narrower promise that invites the
+  opposite reading: it says a lock poisoned by someone else's panic does not end a turn, which says
+  nothing about an unwind here.
+- Open fixture gaps — their green is not coverage of these: no fixture drives a tool that panics, so
+  neither swallowing that unwind at the dispatch step nor leaking it further is witnessed; transcript
+  reads go through an inherent method no test calls as a `SessionStore` trait call;
+  `SharedStore`'s own `SessionStore` contract is untested, so store-level behaviour is asserted only
+  through `MemoryStore`; and `ProviderProbe::set_on_request` runs its hook inside the provider-state
+  guard, so a hook that touches the probe self-deadlocks rather than witnessing anything.
 
 ## Verify
 

@@ -118,6 +118,12 @@ impl<P: Provider + 'static, S: SessionStore + Send + 'static> Agent<P, S> {
     /// Does nothing until the stream is first polled (R21), and copies the `Config` snapshot on that
     /// poll (R24), so a `set_config` landing between this call and the first poll *is* seen by this
     /// turn. The stream owns the `Arc`, the session id and the text, so it outlives this call.
+    ///
+    /// Those two terminal items are what core *reports*, and they are the only ones it reports: a
+    /// panic from `Tool::call` unwinds out of the poll instead of arriving as an `Err` (R8, R14), and
+    /// the stream is spent by that unwind, so the consumer drops it rather than polling it again.
+    /// Nothing in core catches a panic, so a tool that wants to be answered turns its own panic into
+    /// an `Err` inside its `call`.
     pub fn prompt(
         self: &Arc<Self>,
         session: &str,
