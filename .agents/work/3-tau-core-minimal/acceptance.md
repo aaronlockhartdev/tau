@@ -2,8 +2,16 @@
 
 Artifact for the acceptance stage. Tests written from `spec.md` at `3987ff9`; `spec-review.md` read,
 not edited. 26 requirements, all `Verify: test`, all 26 covered — 59 id-bearing tests across 11
-files plus a shared fixture module (60 `#[test]` functions, one of which is
+files plus a shared fixture module at the original pass (60 `#[test]` functions, one of which is
 `main.rs::every_acceptance_file_is_declared`, which tests the harness rather than `tau-core`).
+
+Six more tests, from the pre-PR review's two spec defects and one missing witness, were added
+additively by a second `test-author` pass, in the existing files — no new module, no `main.rs` edit;
+with them the suite is **67 id-bearing tests and 68 `#[test]` functions**. They are recorded in
+*Addendum: pre-PR review witnesses (six tests)*, which is also where their real red/green statuses
+live. A count in this file that belongs to a specific scratch run keeps the number that run had, and
+Coverage spells out which counts that leaves stale (`tests/acceptance/ordering.rs` is another stage's
+work, added at `440318c`).
 
 **Status: red, and the red is a compile failure, not an assertion.** There is no `crates/` in this
 tree, so `use tau_core::…` cannot resolve and nothing in `tests/acceptance/` runs. That is expected
@@ -19,12 +27,12 @@ sections above it are the original pass; where the two disagree, this line and t
 
 | path | ids | what |
 | --- | --- | --- |
-| `tests/acceptance/util.rs` | — | fixtures: `ScriptedProvider`, `GatedProvider`, `FailingStore`, `SharedStore`/`StoreView`, seven tools, transcript/error helpers. No tests. |
+| `tests/acceptance/util.rs` | — | fixtures: `ScriptedProvider`, `GatedProvider`, `FailingStore`, `SharedStore`/`StoreView`, `ExternalStore`/`StoreHandle`, seven tools, transcript/error helpers. No tests. |
 | `tests/acceptance/turns.rs` | R1, R2, R17, R18, R21 | what a turn yields, what the transcript keeps, when a turn does any work |
 | `tests/acceptance/dispatch.rs` | R3, R4, R6, R7, R8, R13, R14, R26 | name matching, concurrency, ordering, `Length` rejection, tool results, one registration entered twice |
-| `tests/acceptance/loop_control.rs` | R5, R9, R24 | the re-ask gate, the call budget, the snapshot boundary |
+| `tests/acceptance/loop_control.rs` | R5, R9, R24 | the re-ask gate, the call budget, the snapshot boundary. 4 `_R5`: the three of the original pass plus the store-as-source-of-truth witness the pre-PR review asked for |
 | `tests/acceptance/streams.rs` | R19 | stream shape, `ToolCall`/`ToolResult` pairing, `Answer` or one `Err` |
-| `tests/acceptance/failures.rs` | R10, R15, R20 | provider cannot start, store failures, mid-round failure and its partial |
+| `tests/acceptance/failures.rs` | R10, R15, R20 | provider cannot start, store failures, mid-round failure and its partial. 6 `_R15` and 7 `_R20`: two and three of them from the pre-PR review pass |
 | `tests/acceptance/session.rs` | R11, R12 | unseen id reads empty, sessions isolated |
 | `tests/acceptance/blocks.rs` | R23 | reasoning blocks stored and replayed untouched |
 | `tests/acceptance/threads.rs` | R22 | thread identity across a turn, `Send + 'static` |
@@ -43,24 +51,33 @@ comm -23 <(echo "$need") <(echo "$have")   # uncovered: prints nothing
 comm -13 <(echo "$need") <(echo "$have")   # ids naming no requirement: prints nothing
 ```
 
-26 ids need a test; 26 are covered; 59 id-bearing test functions total. Per id
+26 ids need a test; 26 are covered; 67 id-bearing test functions total (59 at the original pass, plus
+the six in *Addendum: pre-PR review witnesses*, which is what moves R5, R15 and R20 below). Per id
 (R3/R15/R19/R20 are the multi-observable headings the spec waives under Public surface):
 
 | id | tests | id | tests |
 | --- | --- | --- | --- |
 | R1 | 2 | R14 | 1 |
-| R2 | 2 | R15 | 4 |
+| R2 | 2 | R15 | 6 |
 | R3 | 7 | R16 | 1 |
 | R4 | 1 | R17 | 1 |
-| R5 | 3 | R18 | 1 |
+| R5 | 4 | R18 | 1 |
 | R6 | 2 | R19 | 6 |
-| R7 | 1 | R20 | 4 |
+| R7 | 1 | R20 | 7 |
 | R8 | 1 | R21 | 2 |
 | R9 | 3 | R22 | 3 |
 | R10 | 1 | R23 | 2 |
 | R11 | 2 | R24 | 2 |
 | R12 | 2 | R25 | 3 |
 | R13 | 1 | R26 | 1 |
+
+Two numbers, both derived, both worth stating: the column above sums to 65 while the suite holds 67
+id-bearing tests. The 2-test difference is `R1`, whose row still reads the original pass's 2 — the two
+`_R1` ordering witnesses in `tests/acceptance/ordering.rs` (`answer_follows_its_append_R1`,
+`an_unwritable_answer_is_never_emitted_R1`, commit `440318c`) belong to a different stage's pass and are
+counted neither in that row nor in the Files table's id list, so a `grep`-derived R1 count reads 4.
+Nothing here re-derives that file's coverage; the arithmetic is spelled out so a sum that does not match
+the total does not read as a mistake in the six tests the pre-PR review pass added.
 
 Named per the id they cover, in the file named for the behaviour. `R2`'s assertion that a stored
 message keeps `stop: None` while `R19`'s asserts the event's `EndTurn` substitution lives in
@@ -386,6 +403,35 @@ human should know:
    lock would need this test reworked, not just swapped in. Recorded because it is the one place in the
    suite where a provider reaches for the transcript.
 
+   *Added by the pre-PR review pass:* the second `_R5` witness (`loop_control::second_request_carries_what_the_store_holds_not_what_the_loop_remembered_R5`)
+   reaches the transcript from the **test**, between two polls, through `ExternalStore`'s handle. Same
+   safety argument — no guard escapes that store either — and it adds no new dependency on
+   `set_on_request`, which the original witness keeps using.
+
+9. **No test pins *how many times* the loop reads the store.** R5 says what a request must equal *at
+   the moment of the call*; nothing in the suite, and nothing in the requirement, constrains the number
+   of `SessionStore::messages` calls a turn makes. That is why the store-as-source-of-truth witness
+   reads the store itself rather than counting core's reads: an implementation that reads once per turn
+   and one that reads once per request can both satisfy every count assertion here, and only the
+   request-time content distinguishes them — which is what that test asserts. Related and deliberate:
+   no attempt was made to land an external append *during* a `Provider::complete` await, because that
+   needs the provider hook to hold a `SessionStore` across a park; R5's "at that moment" does not say
+   whether a write racing the await must appear, so the test pins only the interval *between* requests,
+   where the answer is unambiguous.
+
+10. **A mid-turn `messages` failure after the first is untestable through the public surface.** R15
+    covers a `messages` `Err` at the start of a turn. Whether a turn makes any *later* read is core's
+    choice — no requirement names a read count — so no acceptance test can select "the second read"
+    without asserting that count, which pins an implementation detail rather than a requirement. This is
+    not hypothetical: the first draft of
+    `failures::a_failed_start_of_turn_read_on_a_populated_session_keeps_the_recorded_transcript_R15`
+    used `FailingStore::fail_messages([1])` after a successful turn, and it went red against an
+    implementation that reads the store per request — the reading R5's `_R5` witnesses exist to force —
+    failing a *different* read for a *different* reason. The shipped test uses a store whose `messages`
+    always refuses instead (see *Fixture fragility* under the addendum), which pins the requirement's
+    "transcript stays at its pre-turn contents" clause whichever read point core chooses. If a human
+    wants a mid-turn read failure covered, R15 has to name the read first.
+
 ## Things in the spec I believe are wrong or under-specified
 
 Findings, not workarounds. Six review rounds have each found real defects; this is what surfaced
@@ -473,6 +519,13 @@ rest are notes for the impl reviewer.
 - `util::SharedStore`/`StoreView` is new and used by exactly one test (R5). It is a second
   `SessionStore` implementation: if the impl stage gives `SessionStore` a supertrait or a new required
   method, that fixture is a second place to update, not one.
+- The pre-PR review pass added a **third** `SessionStore` impl, `util::ExternalStore`/`StoreHandle`, so
+  that cost is now three places, not two. See *New fixture* under the addendum for why a *writable*
+  handle was needed and how it differs from `StoreView`.
+- `FailingStore::fail_messages([n])` encodes core's read count — safe only when the test's turn is the
+  first read in the process, and `transcript(&agent, ..)` cannot read back a store whose `messages`
+  fails. Both are spelled out under *Fixture fragility* in the addendum; they are the two traps a new
+  `_R15` author is most likely to fall into.
 
 ## Addendum: R26
 
@@ -497,3 +550,106 @@ Not claimed: entry order is asserted as a multiset, so nothing here constrains t
 are *entered* in, and no test fails *because* someone used `Box` — it fails because a `Box`-shaped
 dispatcher cannot enter one registration twice. Derivation re-run after the addition: 26 ids marked
 `test`, 26 covered, both `comm` directions empty.
+
+## Addendum: pre-PR review witnesses (six tests)
+
+The pre-PR review failed with two spec-reading defects and one missing witness. Six tests were added
+in a second `test-author` pass, all **additive**: `git diff --numstat` over `tests/acceptance/` is
+318/157/87 insertions in `failures.rs`/`loop_control.rs`/`util.rs` with **zero deletions**, no existing
+test body edited, no new module, `main.rs` untouched, and
+`every_acceptance_file_is_declared` still passes.
+
+**Where the red comes from, and what is not wrong.** Three of the six are red, and they came from the
+review's two defects: R5's store-as-source-of-truth (a request assembled from a transcript the loop
+carried since its first poll) and R20's empty-delta-vs-no-delta collapse. **`spec.md`'s R5 and R20
+sentences were correct as written** — R5 pins `CompletionRequest.messages` to
+`store.messages(session)` *at that moment*, and R20 spells the partial as
+`vec![ContentBlock::Text(t)]` for `t` the concatenation, with empty `content` only "if none arrived".
+Both reds are therefore **implementation defects the new tests pin, not requirement changes**, and
+`spec.md` stays untouched. The same holds for the green witness in item 3: it pins behaviour R2, R15
+and R19 already mandate.
+
+Statuses below were measured against `crates/tau-core` at `0806a78`. A coder is editing that crate
+concurrently, so re-run before treating any colour as current.
+
+| test | file:line | colour | mechanism |
+| --- | --- | --- | --- |
+| `second_request_carries_what_the_store_holds_not_what_the_loop_remembered_R5` | `loop_control.rs:219` | **red** | request 2 carries 3 messages; the store holds 4 — the loop's `transcript` was seeded at turn start and never re-read |
+| `an_empty_text_delta_before_a_provider_error_records_one_empty_text_block_R20` | `failures.rs:507` | **red** | `content: []` where one `ProviderEvent::Text("")` arrived; `partial_message` keys on `arrived.is_empty()` |
+| `an_empty_text_delta_before_the_stream_ends_records_one_empty_text_block_R20` | `failures.rs:580` | **red** | same collapse through the no-`Completed` door |
+| `a_failed_round_with_no_text_delta_records_no_content_R20` | `failures.rs:623` | green | the other half of that pair: `content == vec![]` when no text delta arrived at all |
+| `a_refused_tool_bearing_assistant_append_dispatches_nothing_R15` | `failures.rs:657` | green | pins append-before-dispatch for a tool-bearing round; three mutations kill it |
+| `a_failed_start_of_turn_read_on_a_populated_session_keeps_the_recorded_transcript_R15` | `failures.rs:103` | green | pins "pre-turn contents" for a failed start-of-turn read on a session that holds history |
+
+```bash
+mise run test                                                  # 1 — 39 passed, 2 failed, fail-fast at 42/112
+cargo nextest run --workspace --no-tests=fail --no-fail-fast   # 101 — 112 run: 109 passed, 3 failed
+cargo fmt --all -- --check                                     # 0
+cargo clippy --workspace --all-targets -- -D warnings          # 0
+```
+
+`mise run test` is fail-fast and stopped before the `_R5` red, so read that run as "two visible", not
+"two total"; the `--no-fail-fast` line is the full picture. All 44 `tau-core` unit tests stayed green.
+
+**The R5 witness.** The original `_R5` reads the store and cannot tell a per-request read from a cached
+copy, because nothing the loop appends differs from what the loop *plans* to append. This one needs a
+message that never passed through the loop, so `StoreHandle` appends a `Role::User` message into the
+agent's own session between the first `Event::ToolResult` and request 2. The window is deterministic,
+not racy: core parks at a non-terminal `emit` until the consumer takes the item, so a consumer that
+takes that result is standing between the result's append and the next request. It then asserts both
+halves — `requests[1].messages` equals the store read inside `complete`, *and* the four-message literal
+in append order — plus the finished transcript.
+
+**The R20 pair is jointly satisfiable.** All three R20 tests pass together once the one bit the
+concatenation cannot carry is present — whether any `Text` delta arrived — so they are not two readings
+of the requirement in competition. Measured: `arrived: String` plus a `saw_text` flag turns all three
+green. That flag ripples into the impl's own unit tests (4 × `E0061` at `crates/tau-core/src/tests.rs:729`
+and `:734`). If a human instead rules that an empty delta collapses to `vec![]`, the two red tests
+change and R20 gains a clause naming an empty delta — an acceptance decision, not mine.
+
+**Mutation witnesses** (run in a throwaway copy of the tree under `/tmp`, since deleted; production in
+the worktree was never touched). Mutant A moves `dispatch_round` before the round's assistant append
+and leaves that append and its error path exactly where they are: `failures.rs:657` fails on
+*"R15/R19: a round that was never recorded dispatches nothing, so its tool is never entered"*, and
+under A the whole suite fails only that test plus the three intended reds, so nothing else was needed
+to kill it. Two stronger variants, both killed identically: **B** emits `ToolCall`/`ToolResult` before
+the append too, catching an impl that only emits late; **C** appends the round after its results,
+catching a late-but-still-pre-loop append. Reverse and supporting controls: **D** reads the store per
+request — `loop_control.rs:219` goes green with nothing else reddening, which is what makes that test a
+single-mechanism witness; **F** appends the prompt before the start-of-turn read — `failures.rs:103`
+goes red on its transcript assertion, so that green test is not a tautology; **G** always records one
+`Text` block — `failures.rs:623` goes red, which is the counterpart control for the R20 pair.
+
+### New fixture: `util::ExternalStore` / `StoreHandle`
+
+A `SessionStore` whose state sits behind an `Arc` inside the impl (the same reason `SharedStore` does:
+`Agent::new` takes `S` by value and `Agent::store` is `Mutex<S>`, so the store itself is the only place
+a second handle can live) and whose `StoreHandle` can **write**. That is the difference from
+`StoreView`, which stays deliberately read-only: R5's claim is about the store, so showing it needs a
+message that arrived through the store and not through the loop, and giving `StoreView` an `append`
+would let a fixture write where the test means to say *a consumer* wrote. Used by exactly one test
+(`loop_control.rs:219`).
+
+Cost, stated plainly: this is a **third** `SessionStore` implementation in the harness — after
+`MemoryStore` (core's) and `SharedStore` — so a supertrait or a new required method on `SessionStore`
+is now three places to update, not two. Its locking shape matches `SharedStore`'s (no guard escapes
+`append`/`messages`), which is what lets a test append while the turn is parked between two polls
+whichever way core takes its `Mutex<S>`.
+
+### Fixture fragility
+
+Two traps in existing fixtures, found while writing these tests and worth a line for the next `_R15`
+author:
+
+- **`FailingStore::fail_messages([n])` encodes core's read count.** The index is the *n*th read across
+  the whole test process, so it is only safe when the test's turn is the first read. A test that runs a
+  successful turn first and then fails read 1 is asserting how many reads core makes — which no
+  requirement does — and an implementation that reads the store once per request shifts the numbering
+  and fails a different read for a different reason. Measured, not theorised: that is exactly how the
+  first draft of `failures.rs:103` behaved, which is why it uses a store whose `messages` always
+  refuses instead. Related deferred should-item SH2 (`read_count` still uncalled): if that hook is ever
+  used to pin a count, the requirement behind it must name one first.
+- **`transcript(&agent, ..)` cannot read back a store whose `messages` fails.** The helper goes through
+  `SessionStore::messages`, so on such a store it reports the fixture's own refusal rather than the
+  transcript. `failures.rs:103` reads the delegated `MemoryStore` through its inherent method instead,
+  with a comment saying why; the same applies to any future always-failing-read store.

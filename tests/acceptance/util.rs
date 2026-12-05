@@ -1219,6 +1219,93 @@ impl StoreView {
     }
 }
 
+/// A `SessionStore` with a second handle that can *write*, for the one thing a read-only view cannot
+/// witness: R5's "`CompletionRequest.messages` is exactly `store.messages(session)` at that moment"
+/// is a claim about the store, so it has to be shown to hold for a message that arrived through the
+/// store and not through the loop. `StoreView` is deliberately not reused for this — its name and doc
+/// promise read-only observation, and giving it an `append` would let a fixture write where the test
+/// means to say *a consumer* wrote.
+///
+/// Same locking shape as `SharedStore`, and for the same reason: the state sits behind an `Arc` inside
+/// the impl (`Agent::new` takes `S` by value and `Agent::store` is `Mutex<S>`, so the store itself is
+/// the only place a second handle can live), and no guard escapes `append`/`messages`. That is what
+/// lets a test append from the consumer's side while the turn is parked between two polls without
+/// deadlock, whichever way core takes its `Mutex<S>`.
+pub struct ExternalStore {
+    sessions: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<Message>>>>,
+}
+
+/// The consumer's half of [`ExternalStore`]: a `SessionStore`-shaped handle that survives
+/// `Agent::new` taking the store by value.
+#[derive(Clone)]
+pub struct StoreHandle {
+    sessions: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<Message>>>>,
+}
+
+impl ExternalStore {
+    pub fn new() -> ExternalStore {
+        ExternalStore {
+            sessions: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// Cut the consumer-side handle before handing the store to `Agent::new`.
+    pub fn handle(&self) -> StoreHandle {
+        StoreHandle {
+            sessions: self.sessions.clone(),
+        }
+    }
+}
+
+impl Default for ExternalStore {
+    fn default() -> ExternalStore {
+        ExternalStore::new()
+    }
+}
+
+// Poison handling as in the other store fixtures: the `BoxError` the trait already carries is the
+// honest channel for "this store call failed", and `unwrap_in_result` is not test-aware.
+impl SessionStore for ExternalStore {
+    fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
+        StoreHandle {
+            sessions: self.sessions.clone(),
+        }
+        .append(session, message)
+    }
+
+    fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError> {
+        StoreHandle {
+            sessions: self.sessions.clone(),
+        }
+        .read(session)
+    }
+}
+
+impl StoreHandle {
+    /// Append from outside the turn, as any writer on the same store would. `Result` rather than
+    /// panicking so a test can assert the append was accepted by the store the agent holds.
+    pub fn append(&self, session: &str, message: &Message) -> Result<(), BoxError> {
+        self.sessions
+            .lock()
+            .map_err(|poison| format!("ExternalStore lock poisoned: {poison:?}"))?
+            .entry(session.to_string())
+            .or_default()
+            .push(message.clone());
+        Ok(())
+    }
+
+    /// The transcript as the store holds it right now, read without the agent's lock.
+    pub fn read(&self, session: &str) -> Result<Vec<Message>, BoxError> {
+        Ok(self
+            .sessions
+            .lock()
+            .map_err(|poison| format!("ExternalStore lock poisoned: {poison:?}"))?
+            .get(session)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------------------------

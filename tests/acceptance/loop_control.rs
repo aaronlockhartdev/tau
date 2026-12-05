@@ -200,6 +200,163 @@ fn round_reporting_end_turn_with_a_call_continues_the_loop_R5() {
     );
 }
 
+/// R5, the store's side of "at that moment": a second request carries what the **store** holds when
+/// the call goes out, not what the loop remembered when the turn began.
+///
+/// The distinction needs a message that never passed through the loop. `ExternalStore` keeps its state
+/// behind an `Arc` the test also holds (the same reason `SharedStore` does — `Agent::new` takes `S` by
+/// value), and its handle can *write*, so a `Role::User` message can land in the agent's own session
+/// between the turn's first `Event::ToolResult` and its second `Provider::complete`. The pull hand-off
+/// is what makes that window deterministic rather than racy: core parks at a non-terminal emission
+/// until the consumer has taken the item (R19/R21), so a consumer that takes the first result is
+/// standing between that result's persistence and the next request — which is exactly where R5 says the
+/// transcript must be read.
+///
+/// The read-only `_R5` witness above cannot see this. Nothing the loop appends is distinguishable from
+/// what the loop *plans* to append; only an outside write tells a per-request read apart from a copy
+/// carried since the turn's first poll.
+#[test]
+fn second_request_carries_what_the_store_holds_not_what_the_loop_remembered_R5() {
+    let provider = ScriptedProvider::new(vec![
+        Round::answered(
+            vec![ev(ProviderEvent::ToolCall(raw_call(
+                "c1",
+                "echo",
+                json!({}),
+            )))],
+            assistant(
+                vec![call("c1", "echo", json!({}))],
+                Some(StopReason::ToolUse),
+            ),
+        ),
+        Round::answered(
+            vec![ev(ProviderEvent::Text("answered".into()))],
+            assistant(vec![text("answered")], Some(StopReason::EndTurn)),
+        ),
+    ]);
+    let probe = provider.probe();
+    let (echo, seen) = EchoTool::new("echo");
+    let store = ExternalStore::new();
+    let outside = store.handle();
+
+    // Request-time store reads, one per request, taken inside `Provider::complete` — the same lens the
+    // read-only witness uses, now on a store the test also writes.
+    let at_request: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let witness = at_request.clone();
+    let observed = outside.clone();
+    probe.set_on_request(move |index| {
+        let read = observed
+            .read(SESSION)
+            .expect("R5: ExternalStore never fails a read");
+        let mut recorded = witness.lock().expect("witness");
+        assert_eq!(
+            recorded.len(),
+            index,
+            "R5: witness fired out of order with the provider's own request numbering"
+        );
+        recorded.push(read);
+    });
+
+    let agent = build_agent(provider, store, DEFAULT_MAX_CALLS, vec![echo]);
+    let (items, after_result) = block_on(async {
+        let mut stream = agent.prompt(SESSION, "loop with an outside writer");
+        let mut items = Vec::new();
+        let mut written = None;
+        while let Some(item) = stream.next().await {
+            let is_result = matches!(item, Ok(Event::ToolResult { .. }));
+            items.push(item);
+            if is_result && written.is_none() {
+                // The turn is parked here, past its first result's append and before its second
+                // request. Append through the agent's own store, from the consumer's side.
+                outside
+                    .append(SESSION, &user("written from outside the loop"))
+                    .expect("R5: the agent's store accepts a write from its other handle");
+                written = Some(
+                    outside
+                        .read(SESSION)
+                        .expect("R5: read back what was just appended"),
+                );
+            }
+        }
+        (items, written)
+    });
+
+    assert!(
+        matches!(items.last(), Some(Ok(Event::Answer { .. }))),
+        "R5: the turn must still answer: {items:?}"
+    );
+    assert_eq!(
+        seen.lock().expect("seen").len(),
+        1,
+        "R5: the round's call was dispatched once"
+    );
+    let requests = probe.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "R5: ask once, then answer, is two provider calls"
+    );
+
+    // The transcript as the store really held it between the two requests: the loop's own three
+    // messages, then the outside write, in the order they were appended.
+    let expected = vec![
+        user("loop with an outside writer"),
+        assistant(
+            vec![call("c1", "echo", json!({}))],
+            Some(StopReason::ToolUse),
+        ),
+        tool_result("c1", "ok({})"),
+        user("written from outside the loop"),
+    ];
+    let after_result = after_result.expect("R5: the stream yielded a ToolResult to write after");
+    assert_eq!(
+        after_result, expected,
+        "R5: the outside append landed in the agent's store, in append order"
+    );
+
+    let witness = at_request.lock().expect("witness").clone();
+    assert_eq!(witness.len(), 2, "R5: one store read per request");
+    assert_eq!(
+        witness[1], expected,
+        "R5: `store.messages(session)` read inside the second `complete` holds the outside message"
+    );
+
+    // The requirement itself: request 2 *is* that read. A request assembled from a transcript the loop
+    // seeded on its first poll is one message short here, and every post-drain read in the suite stays
+    // green while it is wrong.
+    assert_eq!(
+        requests[1].messages, witness[1],
+        "R5: request 2 is exactly store.messages(session) at that moment, outside write included"
+    );
+    assert_eq!(
+        requests[1].messages, expected,
+        "R5: prompt, the round, its result, and the message the store gained in between — in that order"
+    );
+    // Request 1 as a control: it must equal its own read too, and that one is just the prompt.
+    assert_eq!(
+        requests[0].messages,
+        vec![user("loop with an outside writer")],
+        "R5: the first request is the prompt alone"
+    );
+
+    // And R2's transcript survives the outside write unchanged: core neither drops it nor replays it.
+    assert_eq!(
+        transcript(&agent, SESSION),
+        vec![
+            user("loop with an outside writer"),
+            assistant(
+                vec![call("c1", "echo", json!({}))],
+                Some(StopReason::ToolUse),
+            ),
+            tool_result("c1", "ok({})"),
+            user("written from outside the loop"),
+            assistant(vec![text("answered")], Some(StopReason::EndTurn)),
+        ],
+        "R5/R2: the finished transcript keeps the outside message exactly once, and the answer last"
+    );
+}
+
 /// R9: the turn stops at the provider-call limit, reporting the budget it took on its first poll,
 /// after exactly that many requests — and the round that exhausted the budget still dispatched.
 #[test]
