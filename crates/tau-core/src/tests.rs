@@ -726,12 +726,16 @@ fn only_a_length_round_is_truncated() {
 fn a_failed_round_records_its_arrived_text_as_one_message_with_no_blocks() {
     // R20: the partial is `vec![Text(t)]` with `stop == Error`; empty content when nothing arrived;
     // never a reasoning block and never a `ToolCall` whose result would never come.
-    let partial = partial_message("some arrived");
+    let partial = partial_message(Some("some arrived"));
     assert_eq!(partial.role, Role::Assistant);
     assert_eq!(partial.content, vec![text("some arrived")]);
     assert_eq!(partial.stop, Some(StopReason::Error));
     assert_eq!(partial.tool_call_id, None);
-    assert_eq!(partial_message("").content, Vec::<ContentBlock>::new());
+    // The two empty states are not the same state, and this is where they separate: an empty
+    // concatenation came from a delta that arrived and said nothing, so it records one empty text
+    // block, while `None` — no text delta at all — records no content.
+    assert_eq!(partial_message(Some("")).content, vec![text("")]);
+    assert_eq!(partial_message(None).content, Vec::<ContentBlock>::new());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2058,6 +2062,10 @@ fn the_store_is_never_held_across_a_provider_call() {
     // R22's `Send` claim, and the deadlock a guard held across `complete` would cause: this provider
     // reads the agent's own store from inside `complete`, through a handle the test kept. If the loop
     // held the `MutexGuard` across the call, the read would block forever on this same thread.
+    //
+    // The log pins where the reads fall. A request carries `store.messages(session)` read at the
+    // moment of the call (R5), so every round reads once more after the start-of-turn read, and both
+    // land outside `complete` — which is what lets the provider read the same store itself.
     #[derive(Clone, Default)]
     struct Shared {
         log: Arc<Mutex<Vec<String>>>,
@@ -2065,6 +2073,7 @@ fn the_store_is_never_held_across_a_provider_call() {
     #[derive(Default)]
     struct Watching {
         shared: Shared,
+        inner: MemoryStore,
     }
     impl SessionStore for Watching {
         fn append(&mut self, session: &str, message: &Message) -> Result<(), BoxError> {
@@ -2073,7 +2082,7 @@ fn the_store_is_never_held_across_a_provider_call() {
                 .lock()
                 .map_err(|poison| format!("Watching log lock poisoned: {poison:?}"))?
                 .push(format!("append {session}: {}", message.role == Role::User));
-            Ok(())
+            self.inner.append(session, message)
         }
         fn messages(&self, session: &str) -> Result<Vec<Message>, BoxError> {
             self.shared
@@ -2081,7 +2090,10 @@ fn the_store_is_never_held_across_a_provider_call() {
                 .lock()
                 .map_err(|poison| format!("Watching log lock poisoned: {poison:?}"))?
                 .push(format!("read {session}"));
-            Ok(Vec::new())
+            // Not a fixed `Vec::new()`: R5's claim is that a request carries what the *store* holds,
+            // so a request assembled before the prompt was appended and one assembled from a
+            // transcript the loop dropped on the floor both have to read differently here.
+            self.inner.messages(session)
         }
     }
     struct Reader {
@@ -2110,6 +2122,7 @@ fn the_store_is_never_held_across_a_provider_call() {
     let watching_shared = Shared::default();
     let watching = Watching {
         shared: watching_shared.clone(),
+        inner: MemoryStore::default(),
     };
     let shared = watching_shared.clone();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -2133,10 +2146,11 @@ fn the_store_is_never_held_across_a_provider_call() {
         vec![
             "read s",
             "append s: true",
+            "read s",
             "request 0 saw 1 messages",
             "append s: false",
         ],
-        "the read and the append happen outside the provider call, and the request carried the prompt"
+        "every read and append happens outside the provider call, and the request carried the prompt"
     );
 }
 

@@ -38,22 +38,22 @@ pub(crate) async fn run<P: Provider + 'static, S: SessionStore + Send + 'static>
     // R17: this is the only message the loop authors for the user, and nothing here writes
     // `Role::System` or `Role::Developer` — standing instructions belong to a later issue.
     let prompt = crate::user_message(&text);
-    // `transcript` is the loop's own copy of what the store holds, updated in lockstep with each
-    // successful append. A request carries a clone of it, which is exactly what R5 asks for and what
-    // lets the loop avoid re-reading the store between rounds.
-    let mut transcript = match with_store(&agent, |store| {
+    // Two operations, one lock, in the order the requirements pin: read, then append. The read is
+    // here for its ordering and not for its value — a turn whose start-of-turn read fails records
+    // nothing at all, not even the prompt (R2, R15), and that is only true while the read comes
+    // first. It is *not* the transcript the turn runs on: each request re-reads the store at the
+    // moment of the call (R5), so nothing the loop remembers can drift from what the store holds.
+    if let Err(error) = with_store(&agent, |store| {
         // R11: an unseen session reads empty, which is what makes a first turn possible.
-        let mut history = store.messages(&session).map_err(CoreError::Storage)?;
+        store.messages(&session).map_err(CoreError::Storage)?;
         // The prompt is appended before the first budget check — which is why a turn ended by
         // `LimitReached` still records it (R9) — and it is the first thing in the request (R5).
         store
             .append(&session, &prompt)
             .map_err(CoreError::Storage)?;
-        history.push(prompt);
-        Ok(history)
+        Ok(())
     }) {
-        Ok(history) => history,
-        Err(error) => return out.finish(Err(error)).await,
+        return out.finish(Err(error)).await;
     };
 
     // The budget counts every call to `Provider::complete`, including the answering one, and is
@@ -68,10 +68,23 @@ pub(crate) async fn run<P: Provider + 'static, S: SessionStore + Send + 'static>
         }
         used += 1;
 
-        // A request is a snapshot: exactly what the store held at the moment of the call (R5), plus
-        // every registered tool's spec in registration order (R6, R13).
+        // A request is a snapshot of the *store*, read here at the moment the call goes out: exactly
+        // `store.messages(session)`, so a message another consumer appended between rounds is in the
+        // next request and nothing the loop appended is missing (R5). Carrying a copy of the
+        // transcript forward from the turn's first read cannot satisfy that — it holds only what this
+        // loop appended, which is indistinguishable from what it plans to append. The cost is one
+        // store read per round, which is the price of "at that moment": R5's equality is a claim
+        // about the store, and only a read of the store can honour it. A read that fails is a store
+        // failure like any other (R15): the turn ends at it, with nothing half-sent.
+        let messages = match with_store(&agent, |store| {
+            store.messages(&session).map_err(CoreError::Storage)
+        }) {
+            Ok(messages) => messages,
+            Err(error) => return out.finish(Err(error)).await,
+        };
+        // Plus every registered tool's spec in registration order (R6, R13).
         let request = CompletionRequest {
-            messages: transcript.clone(),
+            messages,
             tools: agent.tools.iter().map(|tool| tool.spec()).collect(),
         };
         let stream = match agent.provider.complete(&request).await {
@@ -98,7 +111,6 @@ pub(crate) async fn run<P: Provider + 'static, S: SessionStore + Send + 'static>
         if let Err(error) = append(&agent, &session, &message) {
             return out.finish(Err(error)).await;
         }
-        transcript.push(message.clone());
 
         let wanted = call_blocks(&message);
         if wanted.is_empty() {
@@ -134,7 +146,6 @@ pub(crate) async fn run<P: Provider + 'static, S: SessionStore + Send + 'static>
             if let Err(error) = append(&agent, &session, &result) {
                 return out.finish(Err(error)).await;
             }
-            transcript.push(result);
             out.emit(Event::ToolResult {
                 id: call.id.clone(),
                 content,
@@ -161,11 +172,13 @@ enum Round {
 /// no `Event::ToolCall` for it (R19, R20). Reading stops *at* `Completed`, so nothing past it is read
 /// (R19).
 async fn stream_round(mut stream: ProviderStream, out: &Tx) -> Round {
-    let mut arrived = String::new();
+    // `None` and `Some("")` are different states and R20 records them differently: nothing arrived,
+    // versus a text delta that arrived and carried no characters. A plain `String` collapses them.
+    let mut arrived: Option<String> = None;
     loop {
         match stream.next().await {
             Some(Ok(ProviderEvent::Text(text))) => {
-                arrived.push_str(&text);
+                arrived.get_or_insert_with(String::new).push_str(&text);
                 out.emit(Event::Text(text)).await;
             }
             // Forwarded as received, and never stored: only what `Completed` carried is recorded (R23).
@@ -174,7 +187,7 @@ async fn stream_round(mut stream: ProviderStream, out: &Tx) -> Round {
             Some(Ok(ProviderEvent::Completed { message })) => return Round::Completed(message),
             Some(Err(error)) => {
                 return Round::Failed {
-                    partial: partial_message(&arrived),
+                    partial: partial_message(arrived.as_deref()),
                     failure: CoreError::Provider(error),
                 };
             }
@@ -182,7 +195,7 @@ async fn stream_round(mut stream: ProviderStream, out: &Tx) -> Round {
             // the same failed round with no provider error behind it, and core authors the text (R20).
             None => {
                 return Round::Failed {
-                    partial: partial_message(&arrived),
+                    partial: partial_message(arrived.as_deref()),
                     failure: CoreError::Provider(NO_COMPLETED.into()),
                 };
             }
@@ -193,14 +206,17 @@ async fn stream_round(mut stream: ProviderStream, out: &Tx) -> Round {
 /// The one assistant message a failed round keeps: the text that arrived, and nothing else (R20).
 /// No `Reasoning` block — a round that never completed reported none — and no `ToolCall` block, whose
 /// result would never come and which every provider would reject on replay.
-pub(crate) fn partial_message(arrived: &str) -> Message {
+///
+/// `None` is R20's "empty `content` if none arrived"; `Some(text)` is its `vec![ContentBlock::Text(t)]`
+/// for `t` the concatenation of the deltas that arrived, and an empty `t` came from deltas that said
+/// nothing, which is still a delta that arrived (`Event::Text` forwarded it unchanged, R19). So
+/// `Some("")` records one empty text block and `None` records none.
+pub(crate) fn partial_message(arrived: Option<&str>) -> Message {
     Message {
         role: Role::Assistant,
-        content: if arrived.is_empty() {
-            Vec::new()
-        } else {
-            vec![ContentBlock::Text(arrived.to_string())]
-        },
+        content: arrived
+            .map(|text| vec![ContentBlock::Text(text.to_string())])
+            .unwrap_or_default(),
         tool_call_id: None,
         stop: Some(StopReason::Error),
     }
