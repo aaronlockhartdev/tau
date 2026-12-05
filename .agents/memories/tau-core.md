@@ -2,6 +2,11 @@
 
 ## Contract
 
+- Every interface — `Provider`, `Tool`, `SessionStore` — is defined here, never in an adapter crate.
+  A trait belongs where its argument and return types live, and those are core's; a trait in
+  `tau-providers` or `tau-storage` would need a core-to-adapter edge, or a third crate holding the
+  message model. Those crates own implementations, and any trait only they and their consumers
+  speak. Issue #3's "interface in a separate crate" means the implementation, not the trait.
 - `Agent::new(provider, store, config)` takes three arguments; `Config::new(max_calls)` is the only
   way to build a `Config`, and there is no `Config::default`. `DEFAULT_MAX_CALLS` is a suggested
   value core never applies on a caller's behalf. `Config` is `#[non_exhaustive]`, so a new field is
