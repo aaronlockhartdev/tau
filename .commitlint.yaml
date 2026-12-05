@@ -11,12 +11,18 @@
 #     exist (the real names are `description-empty` and `header-full-stop`).
 #   - `footer-type-enum` matches `values` as a PREFIX, not a regex: `values: ["#"]`
 #     accepts `Refs: #12` and `Refs: #99` but rejects `Refs: 12`. `values` must be
-#     non-empty. Other footer tokens (`Signed-off-by`, `Co-authored-by`) stay allowed.
+#     non-empty. Other footer tokens (`Signed-off-by`, `Co-authored-by`) stay allowed here;
+#     `Co-authored-by` is rejected separately by prek's `no-coauthor` hook, because no
+#     commitlint rule forbids a footer.
 #   - The built-in ignore patterns are anchored literally, so git's native `revert x`
 #     and `fixup! x` are skipped while conventional `revert: x` is linted as an ordinary
 #     type. Verified: `revert: x` with no body fails `body-empty`.
 #   - A footer is not a body. A `spec` commit needs prose AND the `Refs:` footer;
 #     `Refs: #12` alone fails `body-empty`.
+#   - A body LINE that begins `word #123` or `word: …` parses as a footer, not prose, and the case
+#     does not matter: an opening body line "Issue #3 lists …" makes the whole paragraph footers and
+#     fails `body-empty`. Verified for both forms, upper and lower case, on 0.13.0. Start such a
+#     sentence mid-line instead, e.g. "the issue #3 wording lists …".
 #
 # Validate: commitlint config check .commitlint.yaml
 # Runs as prek's commit-msg hook. Do NOT run `commitlint init` — it sets core.hooksPath,

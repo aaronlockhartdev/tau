@@ -1,0 +1,15 @@
+error[E0061]: this function takes 3 arguments but 2 arguments were supplied
+ --> tests/ui/fail/r16_two_arg_new.rs:7:18
+  |
+7 |     let _agent = Agent::new(provider, MemoryStore::default());
+  |                  ^^^^^^^^^^---------------------------------- argument #3 of type `Config` is missing
+  |
+note: associated function defined here
+ --> crates/tau-core/src/lib.rs
+  |
+  |     pub fn new(provider: P, store: S, config: Config) -> Self {
+  |            ^^^
+help: provide the argument
+  |
+7 |     let _agent = Agent::new(provider, MemoryStore::default(), /* Config */);
+  |                                                             ++++++++++++++
