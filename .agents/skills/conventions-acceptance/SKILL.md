@@ -27,7 +27,9 @@ Verify: test
 
 ## Coverage
 
-Coverage is derived, never asserted:
+Coverage is derived, never asserted. It is a gate-time check, run while the issue is open and the
+tests are current; nothing here is maintained after merge, when the witnesses themselves are the
+contract:
 
 - every `R<n>` marked `test` has at least one test naming it
 - every `R<n>` marked `manual` has a recorded verdict
