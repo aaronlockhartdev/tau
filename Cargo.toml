@@ -32,7 +32,8 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 thiserror = "2"
 
 # The acceptance harness's own async plumbing, per the design table in
-# `.agents/work/3-tau-core-minimal/spec.md`: the harness declares `futures` and `serde_json` itself
+# the spec on issue #3 (`.agents/work/` is deleted before merge): the harness declares `futures`
+# and `serde_json` itself
 # rather than reaching through core, so a turn driven here cannot keep compiling after the dependency
 # it really relies on disappears from core. `default-features = false` alone has no `futures::executor`;
 # `executor` is what brings `block_on`, and `StreamExt::next`/`stream::select_all` sit under `std`.

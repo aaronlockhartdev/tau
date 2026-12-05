@@ -5,7 +5,7 @@ edition = "2024"
 description = "The message model, the provider and tool interfaces, the session store, and the turn loop."
 license = "MIT"
 
-# The dependency set is the one the surface in `.agents/work/3-tau-core-minimal/spec.md` compiles
+# The dependency set is the one the surface in issue #3's spec compiles
 # against, and nothing wider.
 #
 # * `serde_json` — `Value` for tool args and tool specs, and the type core re-exports so no
