@@ -37,7 +37,8 @@ Coverage is derived, never asserted:
 # `need`: ids marked `test`, from the spec as published to the issue. The work directory is deleted
 # before merge, so the issue body and its comments are the durable copy. Pick the comment carrying
 # the headings rather than concatenating them, or a superseded draft counts too.
-need=$(gh issue view <issue> --json comments -q '.comments[] | .body' \
+need=$(gh issue view <issue> --json comments \
+  -q '.comments | map(select(.body | test("#{2,3} R[0-9]+"))) | last | .body' \
   | awk '/^[[:space:]]*#+[[:space:]]*R[0-9]+/{id=$2; gsub(/[`:]/,"",id)} /Verify:[[:space:]]*test/{if(id!="")print id}' \
   | sort -u)
 # `have`: only names count. Grepping `_R<n>` bare also matches prose and doc comments, so a
