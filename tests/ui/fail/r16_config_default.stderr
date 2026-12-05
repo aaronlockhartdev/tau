@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `default` found for struct `Config` in the current scope
+ --> tests/ui/fail/r16_config_default.rs:6:27
+  |
+6 |     let _config = Config::default();
+  |                           ^^^^^^^ associated function or constant not found in `Config`
+  |
+note: if you're trying to build a new `Config`, consider using `Config::new` which returns `Config`
+ --> crates/tau-core/src/lib.rs
+  |
+  |     pub fn new(max_calls: u32) -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

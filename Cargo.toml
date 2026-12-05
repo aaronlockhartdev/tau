@@ -30,6 +30,9 @@ futures = { version = "0.3", default-features = false, features = ["std", "execu
 futures-core = "0.3"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 thiserror = "2"
+# R16's compile-fact fixtures only (see the `[dev-dependencies]` comment at the root package): the one
+# crate that compiles consumer programs against `tau-core` and snapshots rustc's diagnostics.
+trybuild = "1"
 
 # The acceptance harness's own async plumbing, per the design table in
 # the spec on issue #3 (`.agents/work/` is deleted before merge): the harness declares `futures`
@@ -47,7 +50,12 @@ futures = { workspace = true }
 # the graph gets core's `arbitrary_precision` by unification. Two versions would not typecheck
 # against each other, so a lossy second copy is not reachable here.
 serde_json = "1"
+# R16's compile-fact fixtures (E0061 for `Agent::new`'s arity, E0599 for a missing `Config::Default`)
+# cannot be asserted from inside the crate, so they are asserted by compiling consumers. trybuild
+# generates the consumer crate itself, under `target/`, from this package's dev-dependencies — which
+# is how a fixture gets `tau_core` without the harness shelling `cargo check` and writing manifests.
 tau-core = { path = "crates/tau-core" }
+trybuild = { workspace = true }
 # Lint policy for every package that opts in. The intent, in the order the groups appear: do not
 # panic, do not fail silently, do not do bad async, do not do unsafe things with memory, be careful
 # with numbers, avoid the easy-to-avoid, and make every suppression a deliberate

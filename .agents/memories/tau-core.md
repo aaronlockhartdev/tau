@@ -22,14 +22,17 @@
 
 ## Constraints
 
-- `tests/acceptance/r16_compile.rs` compiles scratch crates against `crates/tau-core` and asserts
-  diagnostics (E0061 for `Agent::new` arity, E0599 for `Config::default`), so a changed `Agent::new`
-  signature or a re-export the fixtures name breaks a test that never runs that code. It is the
-  cheapest place a surface change goes red — over those two names only. Its own header, on
-  `every_agent_names_its_own_provider_call_budget_R16`, says a hypothetical `Agent::with_defaults`
-  *defeats* R16's promise that every agent names its own budget while leaving all three fixtures
-  passing, so a budget-free constructor is a review question with no red test behind it and R16 is the
-  citation for refusing one.
+- `tests/acceptance/r16_compile.rs` compiles fixture consumers against `crates/tau-core` (trybuild; the
+  sources and their `.stderr` snapshots live in `tests/ui/pass/` and `tests/ui/fail/`) and asserts the
+  diagnostics E0061 for `Agent::new` arity and E0599 for `Config::default`. A changed `Agent::new`
+  signature, a re-export the fixtures name, or wording rustc changes breaks a test that never runs that
+  code, and the snapshot pins the whole diagnostic rather than the code alone — a substring grep for
+  `E0061` would go green on any unrelated error carrying that code. Re-bless with `TRYBUILD=overwrite`
+  and read the diff. It is the cheapest place a surface change goes red — over those two names only.
+  Its own header, on `every_agent_names_its_own_provider_call_budget_R16`, says a hypothetical
+  `Agent::with_defaults` *defeats* R16's promise that every agent names its own budget while leaving
+  all three fixtures passing, so a budget-free constructor is a review question with no red test
+  behind it and R16 is the citation for refusing one.
 - The `Display` contract is *not* among those diagnostics: giving a `CoreError` variant an empty
   `#[error("")]` passes the acceptance suite — no fixture renders a `CoreError`'s own `Display`. Only
   `every_core_error_variant_renders_distinct_non_empty_text` in `src/tests.rs` fails, so a change
