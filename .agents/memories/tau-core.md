@@ -65,7 +65,8 @@
   rounds is in the next request. A transcript carried forward from one read cannot satisfy R5: it holds
   only what this loop appended, which is indistinguishable from what it plans to append, and R5's
   equality is a claim about the store, so only a read of the store honours it. Cost: one `messages()`
-  call per round. Mutating the `Vec` a request carries changes that request alone. A read that fails
+  call per round *plus* the turn's start-of-turn read, so N+1 calls for an N-round turn. Mutating the
+  `Vec` a request carries changes that request alone. A read that fails
   ends the turn at `CoreError::Storage` with nothing half-sent, like any other store failure (R15).
   `_R5` in `tests/acceptance/loop_control.rs`.
 - The turn's start-of-turn read stays first inside the same lock as the prompt append, and its value is
@@ -109,7 +110,12 @@
   reads go through an inherent method no test calls as a `SessionStore` trait call;
   `SharedStore`'s own `SessionStore` contract is untested, so store-level behaviour is asserted only
   through `MemoryStore`; and `ProviderProbe::set_on_request` runs its hook inside the provider-state
-  guard, so a hook that touches the probe self-deadlocks rather than witnessing anything.
+  guard, so a hook that touches the probe self-deadlocks rather than witnessing anything. Also dead by
+  grep — defined, zero call sites, kept quiet by `util.rs`'s `#![allow(dead_code)]`:
+  `FailingStore::read_count` (the accessor that would pin the N+1 read cost above),
+  `FailingStore::recorded`, and `ProviderProbe::set_on_drop`, the only `Drop` hook the harness offers,
+  so an abandonment test can count a dropped stream but cannot assert anything about the moment it
+  dropped.
 
 ## Verify
 

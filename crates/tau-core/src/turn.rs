@@ -72,8 +72,9 @@ pub(crate) async fn run<P: Provider + 'static, S: SessionStore + Send + 'static>
         // `store.messages(session)`, so a message another consumer appended between rounds is in the
         // next request and nothing the loop appended is missing (R5). Carrying a copy of the
         // transcript forward from the turn's first read cannot satisfy that — it holds only what this
-        // loop appended, which is indistinguishable from what it plans to append. The cost is one
-        // store read per round, which is the price of "at that moment": R5's equality is a claim
+        // loop appended, which is indistinguishable from what it plans to append. The cost is one store
+        // read per round on top of the turn's start-of-turn read — `messages()` runs N+1 times for an
+        // N-round turn — which is the price of "at that moment": R5's equality is a claim
         // about the store, and only a read of the store can honour it. A read that fails is a store
         // failure like any other (R15): the turn ends at it, with nothing half-sent.
         let messages = match with_store(&agent, |store| {

@@ -14,8 +14,8 @@
 )]
 
 // Issue #3, `tau-core` minimal. Fixtures first: every other file is a module of fakes over
-// `tau_core`'s public surface, which does not exist in this tree yet, so the whole target fails to
-// compile until `crates/tau-core` lands. That red is the stage's expected state.
+// `tau_core`'s public surface, which `crates/tau-core` now implements. The suite was written before
+// that landed, when the whole target failing to compile was the stage's expected state.
 mod util;
 
 mod blocks;

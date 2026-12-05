@@ -204,10 +204,13 @@ pub(crate) async fn dispatch_all(mut jobs: Vec<Job>) -> Vec<Result<String, BoxEr
     // from `jobs` and `jobs` is never grown afterwards, so the zip below binds every job to a slot.
     let mut results: Vec<Option<Result<String, BoxError>>> =
         (0..jobs.len()).map(|_| None).collect();
-    // shortcut: every wake rescans every slot, so a round whose jobs finish at different times does
-    // O(jobs) work per wake; the polls themselves stay linear (measured 50_176 for 2_048 jobs that
-    // each pended 16 to 31 times). Track finished jobs separately if a provider ever reports
-    // hundreds of calls in one round — nothing in core bounds that count.
+    // shortcut: every wake rescans every slot, so a round pays rescans = jobs x passes. Measured,
+    // release: 2_048 jobs that each pended 16 to 31 times cost 65_536 rescans, and the same 2_048 with
+    // one job parking 1000 times costs 2_050_048 — 31x, because a skewed round is what "finish at
+    // different times" actually describes. Wall-clock is not the exposure (that skewed round is 0.7 ms,
+    // and 100_000 jobs in one round is 5 ms); the count is bounded by nothing in core, so a provider
+    // reporting that many calls in a round gets that many allocations plus the scan. Track finished jobs
+    // separately if a provider ever does.
     std::future::poll_fn(|cx| {
         let mut pending = 0usize;
         for (job, slot) in jobs.iter_mut().zip(results.iter_mut()) {

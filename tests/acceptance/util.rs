@@ -1,9 +1,9 @@
 //! Shared fixtures for the `tau-core` acceptance suite (issue #3).
 //!
 //! Everything here is written from the public surface `.agents/work/3-tau-core-minimal/spec.md`
-//! declares. There is no implementation in this tree yet, so the whole target fails to compile;
-//! these fixtures are type-checked against the spec's surface block in a scratch crate outside the
-//! repo (see `acceptance.md`), which is evidence about the fixtures, not about `tau-core`.
+//! declares. That surface now exists in `crates/tau-core`, and these fixtures are what pin it; the
+//! type-checking against the spec's surface block that happened in a scratch crate before the
+//! implementation landed (see `acceptance.md`) is history, not the current state of this tree.
 //!
 //! Naming rule for this suite: a fixture is a *plain* type, and the test-local fakes are generic
 //! wrappers over it. That matters in an edition-2024 test crate: a `#[async_trait] impl` in a module

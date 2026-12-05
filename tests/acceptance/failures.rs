@@ -648,7 +648,8 @@ fn a_failed_round_with_no_text_delta_records_no_content_R20() {
 /// the write with `Storage` and keeps the prompt; the round's calls never reach the dispatch step, so
 /// neither a `ToolCall` nor a `ToolResult` reaches the consumer and no registered tool is entered.
 ///
-/// The existing `_R15` round-append test uses a no-call provider (`failures.rs:123`), so it could not
+/// The existing `_R15` round-append test uses a no-call provider
+/// (`failed_assistant_appends_keep_what_was_recorded_R15`), so it could not
 /// see the dispatch ordering: only a tool-bearing assistant message distinguishes "append the round,
 /// then run its calls" from "run its calls, then append the round". R19's rule that an event stream
 /// never shows a result for a call it has not shown, and R2's unit of persistence (a round that is not
