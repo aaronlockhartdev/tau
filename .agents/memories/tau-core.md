@@ -31,7 +31,7 @@
   passing, so a budget-free constructor is a review question with no red test behind it and R16 is the
   citation for refusing one.
 - The `Display` contract is *not* among those diagnostics: giving a `CoreError` variant an empty
-  `#[error("")]` passes all 60 acceptance tests. Only
+  `#[error("")]` passes the acceptance suite — no fixture renders a `CoreError`'s own `Display`. Only
   `every_core_error_variant_renders_distinct_non_empty_text` in `src/tests.rs` fails, so a change
   that skips `cargo test -p tau-core` ships it.
 - No `MutexGuard` is alive at any `await`: `with_store` in `src/turn.rs` is deliberately non-`async`
@@ -41,10 +41,10 @@
   `tests/acceptance/threads.rs`).
 - A round's calls run together and their results come back in call order (`dispatch_all` in
   `src/stream.rs`). Measured: replacing `dispatch_all` with a sequential `for job in jobs { job.await }`
-  compiles and passes 57 of the 60 acceptance tests. Only the two `_R3` witnesses in
-  `tests/acceptance/dispatch.rs` (interleaving log, and the pair whose second call finishes first)
-  and `_R22`'s thread witness fail — core's own event order and store order are identical either
-  way, so `cargo nextest run --test acceptance _R3` is what guards this, not the suite as a whole.
+  compiles and fails only the two `_R3` witnesses in `tests/acceptance/dispatch.rs` (interleaving log,
+  and the pair whose second call finishes first) and `_R22`'s thread witness — core's own event order
+  and store order are identical either way, so `cargo nextest run --test acceptance _R3` is what guards
+  this, not the suite as a whole.
 - `futures-util`, `futures` and any executor are absent from core because the loop runs on whichever
   thread polls it and spawns nothing — that is a behavioural contract, not a dependency preference,
   which is why `dispatch_all` is hand-rolled over `core::task` instead of `join_all`, and why
@@ -59,12 +59,34 @@
   `tests/acceptance/loop_control.rs`). The `EndTurn` substitution belongs to the emitted `Answer`;
   the stored message keeps what the provider reported.
 - A round's assistant message is appended when that round reports `Completed`, before any tool
-  dispatch, and each `CompletionRequest.messages` is a snapshot frozen at the moment of the call —
-  mutating it afterwards desynchronises the transcript from the store (`_R2` in
-  `tests/acceptance/turns.rs`, `_R5` in `loop_control.rs`).
-- A round that fails mid-stream still records exactly one `Role::Assistant` message carrying the
-  text that arrived, with `stop == StopReason::Error`, and dispatches none of the calls it
-  announced (`_R20` in `tests/acceptance/failures.rs`).
+  dispatch (`_R2` in `tests/acceptance/turns.rs`).
+- `CompletionRequest.messages` is `store.messages(session)` read inside the loop at the moment the call
+  goes out (`run` in `src/turn.rs`), so a message another consumer appended to that session between
+  rounds is in the next request. A transcript carried forward from one read cannot satisfy R5: it holds
+  only what this loop appended, which is indistinguishable from what it plans to append, and R5's
+  equality is a claim about the store, so only a read of the store honours it. Cost: one `messages()`
+  call per round. Mutating the `Vec` a request carries changes that request alone. A read that fails
+  ends the turn at `CoreError::Storage` with nothing half-sent, like any other store failure (R15).
+  `_R5` in `tests/acceptance/loop_control.rs`.
+- The turn's start-of-turn read stays first inside the same lock as the prompt append, and its value is
+  discarded — only its ordering carries weight. A turn whose start-of-turn read fails records nothing at
+  all, not even the prompt (R2, R15), and that holds only while the read precedes the append. Its
+  position is load-bearing a second way: `FailingStore::fail_messages([0])` in
+  `tests/acceptance/failures.rs` numbers the read it refuses across the whole turn, so adding or moving a
+  read before the loop silently redirects that fixture at a different read —
+  `a_failed_start_of_turn_read_on_a_populated_session_keeps_the_recorded_transcript_R15` sidesteps the
+  numbering for that reason; `the_store_is_never_held_across_a_provider_call` in `src/tests.rs` logs the
+  read ordering too. Measured: a start that appends before it reads records the prompt on an
+  unreadable session and fails both `_R15` read tests.
+- A round that fails mid-stream still records exactly one `Role::Assistant` message with
+  `stop == StopReason::Error`, and dispatches none of the calls it announced (`_R20` in
+  `tests/acceptance/failures.rs`). Which empty that message holds depends on arrival, not on the
+  concatenation: no text delta records empty `content`, deltas whose concatenation is empty record one
+  `ContentBlock::Text(String::new())`. `stream_round` accumulates `Option<String>` and `partial_message`
+  takes `Option<&str>` because an empty delta is a delta that arrived — R19 forwards it unchanged as
+  `Event::Text` — and reading the state off an accumulated `String` collapses the two. Measured:
+  `Some("")` recorded as no content fails the two `_R20` empty-delta tests and the unit witness; `None`
+  recorded as one empty block fails `a_failed_round_with_no_text_delta_records_no_content_R20`.
 - A panic through `Tool::call` is outside the requirements and nothing catches it: R14 makes a tool's
   `Err` that call's answer, and an unwind is not an `Err`. Measured with a registered tool that
   `panic!`s: the panic escapes the poll that dispatches it, and that stream hands back nothing further
@@ -73,11 +95,15 @@
   `Agent` runs its turn: the store holds exactly what persistence appended before dispatch (R2), the
   round's assistant `ToolCall` message with no `Role::Tool` result beside it — a transcript a provider
   rejects on replay, which is why `partial_message` in `src/turn.rs` refuses the same orphan for a
-  failed round (R20). Were panics ever in scope, the fix is catching the unwind at the dispatch
-  boundary and answering it the way R8 answers an `Err`; re-running the call re-enters a tool that
-  never reported `Err`, so a retry is not recovery. R25 is the narrower promise that invites the
-  opposite reading: it says a lock poisoned by someone else's panic does not end a turn, which says
-  nothing about an unwind here.
+  failed round (R20). A stream dropped after a round's `ToolCall` item and before dispatch leaves that
+  orphan by the same shape: the round's assistant message is durable, dispatch never starts, and the
+  next `prompt` replays an unanswered call followed by a new user message. R21 keeps completed rounds,
+  and rewriting history behind a consumer's back is the alternative, so that transcript is a consequence
+  of the specified append/drop semantics rather than a defect. Were panics ever in scope, the fix is
+  catching the unwind at the dispatch boundary and answering it the way R8 answers an `Err`;
+  re-running the call re-enters a tool that never reported `Err`, so a retry is not recovery.
+  R25 is the narrower promise that invites the opposite reading: it says a lock poisoned by someone
+  else's panic does not end a turn, which says nothing about an unwind here.
 - Open fixture gaps — their green is not coverage of these: no fixture drives a tool that panics, so
   neither swallowing that unwind at the dispatch step nor leaking it further is witnessed; transcript
   reads go through an inherent method no test calls as a `SessionStore` trait call;
@@ -90,6 +116,12 @@
 - `mise run test` — the acceptance suite plus core's unit tests.
 - `cargo nextest run --test acceptance r16` — the compile-fact fixtures, before a surface change
   goes anywhere near a review.
+- `cargo nextest run --test acceptance _R5` — a request that carries what the store holds at the moment
+  the call goes out, including the write from a consumer outside the loop.
+- `cargo nextest run --test acceptance failed_start_of_turn_read` — the read that precedes the prompt
+  append, on an empty session and on a populated one.
+- `cargo nextest run --test acceptance _R20` — the partial a failed round records, both empty states
+  apart.
 - `cargo test -p tau-core` — the 44 unit tests inside the crate, without compiling the harness.
 - `cargo tree -p tau-core -e features -i serde_json` lists `serde_json feature "arbitrary_precision"`
   under `tau-core`.
