@@ -14,8 +14,10 @@ artifact verbatim, formatted as `## Findings` then `## Verdict` (`pass` or `fail
 
 Feature path:
 
-1. Derive coverage by grepping requirement ids. Report the counts, not an assertion that coverage
-   is complete.
+1. Derive coverage with the commands in `conventions-acceptance`. Requirement ids are one flat
+   namespace shared by every issue, so count witnesses only in the files this issue's diff touches
+   (`git diff --name-only main`): an `_R1` test from an earlier issue does not cover this issue's
+   `R1`. Report the counts, not an assertion that coverage is complete.
 2. Every `Verify: manual` requirement needs your verdict here, since no test can cover it: state
    what a human must do and whether you could check any of it.
 3. Each test asserts behaviour its requirement actually states. A test asserting something extra

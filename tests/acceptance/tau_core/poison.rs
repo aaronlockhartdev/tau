@@ -6,7 +6,7 @@
 //! an unpoisoned lock, pass against an implementation that `unwrap()`s, and prove nothing.
 //!
 //! Recovery is asserted through what a later turn yields — never by reading a guard.
-use crate::util::*;
+use super::util::*;
 
 /// Panic while holding `agent.config`'s write guard, and confirm the join reports the panic: that
 /// `Err` is the evidence the lock really is poisoned, because a lock a panicking *reader* left alone

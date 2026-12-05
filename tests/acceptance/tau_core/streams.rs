@@ -1,6 +1,6 @@
 //! R19: a turn is a stream that ends once, with `Answer` or exactly one `Err`, and its event stream
 //! agrees with the transcript.
-use crate::util::*;
+use super::util::*;
 
 /// R19: every `ProviderEvent::Text` reaches the consumer as an `Event::Text` with its text unchanged,
 /// in order; so does every `ProviderEvent::Thinking`. The turn ends with `Answer`, which carries the

@@ -22,7 +22,7 @@
 
 ## Constraints
 
-- `tests/acceptance/r16_compile.rs` compiles fixture consumers against `crates/tau-core` (trybuild; the
+- `tests/acceptance/tau_core/r16_compile.rs` compiles fixture consumers against `crates/tau-core` (trybuild; the
   sources and their `.stderr` snapshots live in `tests/ui/pass/` and `tests/ui/fail/`) and asserts the
   diagnostics E0061 for `Agent::new` arity and E0599 for `Config::default`. A changed `Agent::new`
   signature, a re-export the fixtures name, or wording rustc changes breaks a test that never runs that
@@ -41,10 +41,10 @@
   so the guard dies before the caller's next poll point. A guard held across an `await` produces
   neither panic nor wrong answer — it produces `future cannot be sent between threads safely` at some
   distant call site, or a hang when the mutant deadlocks the suite (`_R22` in
-  `tests/acceptance/threads.rs`).
+  `tests/acceptance/tau_core/threads.rs`).
 - A round's calls run together and their results come back in call order (`dispatch_all` in
   `src/stream.rs`). Measured: replacing `dispatch_all` with a sequential `for job in jobs { job.await }`
-  compiles and fails only the two `_R3` witnesses in `tests/acceptance/dispatch.rs` (interleaving log,
+  compiles and fails only the two `_R3` witnesses in `tests/acceptance/tau_core/dispatch.rs` (interleaving log,
   and the pair whose second call finishes first) and `_R22`'s thread witness — core's own event order
   and store order are identical either way, so `cargo nextest run --test acceptance _R3` is what guards
   this, not the suite as a whole.
@@ -59,10 +59,10 @@
   never reported — silent corruption, not a build failure.
 - The loop ends on the structural absence of `ContentBlock::ToolCall` blocks, not on the reported
   `StopReason`, because providers report the reason inconsistently (`_R5` in
-  `tests/acceptance/loop_control.rs`). The `EndTurn` substitution belongs to the emitted `Answer`;
+  `tests/acceptance/tau_core/loop_control.rs`). The `EndTurn` substitution belongs to the emitted `Answer`;
   the stored message keeps what the provider reported.
 - A round's assistant message is appended when that round reports `Completed`, before any tool
-  dispatch (`_R2` in `tests/acceptance/turns.rs`).
+  dispatch (`_R2` in `tests/acceptance/tau_core/turns.rs`).
 - `CompletionRequest.messages` is `store.messages(session)` read inside the loop at the moment the call
   goes out (`run` in `src/turn.rs`), so a message another consumer appended to that session between
   rounds is in the next request. A transcript carried forward from one read cannot satisfy R5: it holds
@@ -71,12 +71,12 @@
   call per round *plus* the turn's start-of-turn read, so N+1 calls for an N-round turn. Mutating the
   `Vec` a request carries changes that request alone. A read that fails
   ends the turn at `CoreError::Storage` with nothing half-sent, like any other store failure (R15).
-  `_R5` in `tests/acceptance/loop_control.rs`.
+  `_R5` in `tests/acceptance/tau_core/loop_control.rs`.
 - The turn's start-of-turn read stays first inside the same lock as the prompt append, and its value is
   discarded — only its ordering carries weight. A turn whose start-of-turn read fails records nothing at
   all, not even the prompt (R2, R15), and that holds only while the read precedes the append. Its
   position is load-bearing a second way: `FailingStore::fail_messages([0])` in
-  `tests/acceptance/failures.rs` numbers the read it refuses across the whole turn, so adding or moving a
+  `tests/acceptance/tau_core/failures.rs` numbers the read it refuses across the whole turn, so adding or moving a
   read before the loop silently redirects that fixture at a different read —
   `a_failed_start_of_turn_read_on_a_populated_session_keeps_the_recorded_transcript_R15` sidesteps the
   numbering for that reason; `the_store_is_never_held_across_a_provider_call` in `src/tests.rs` logs the
@@ -84,7 +84,7 @@
   unreadable session and fails both `_R15` read tests.
 - A round that fails mid-stream still records exactly one `Role::Assistant` message with
   `stop == StopReason::Error`, and dispatches none of the calls it announced (`_R20` in
-  `tests/acceptance/failures.rs`). Which empty that message holds depends on arrival, not on the
+  `tests/acceptance/tau_core/failures.rs`). Which empty that message holds depends on arrival, not on the
   concatenation: no text delta records empty `content`, deltas whose concatenation is empty record one
   `ContentBlock::Text(String::new())`. `stream_round` accumulates `Option<String>` and `partial_message`
   takes `Option<&str>` because an empty delta is a delta that arrived — R19 forwards it unchanged as

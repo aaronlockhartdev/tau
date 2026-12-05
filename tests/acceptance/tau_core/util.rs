@@ -8,7 +8,7 @@
 //! Naming rule for this suite: a fixture is a *plain* type, and the test-local fakes are generic
 //! wrappers over it. That matters in an edition-2024 test crate: a `#[async_trait] impl` in a module
 //! that has no `use tau_core::*;` would otherwise have to write a 6-segment path for every type in
-//! the surface (`crate::util::tau_core::ToolCall`, …). `util` is the one module that glob-imports the
+//! the surface (`super::util::tau_core::ToolCall`, …). `util` is the one module that glob-imports the
 //! surface, and it re-exports the names so a sibling module can say `util::ToolCall`.
 // `allow` rather than `expect`: whether this fires depends on which fixtures the sibling modules
 // happen to reach for, so an unfulfilled expectation would be a false alarm on a tree where every

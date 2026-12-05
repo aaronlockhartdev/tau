@@ -2,7 +2,7 @@
 //!
 //! Both are asserted through `MemoryStore`, the only implementation in scope. A later backend
 //! inherits the obligation without inheriting these tests.
-use crate::util::*;
+use super::util::*;
 
 /// R11: reading a session id that was never appended to returns an empty list and is not an error.
 /// The first prompt on a session is always an id the store has not seen, so an error there would

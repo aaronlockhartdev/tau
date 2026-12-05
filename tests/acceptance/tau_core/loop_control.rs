@@ -1,5 +1,5 @@
 //! The loop itself: what makes it re-ask, and the provider-call budget (R5, R9, R24).
-use crate::util::*;
+use super::util::*;
 
 /// R5: the loop re-asks until a round asks for no tool calls. Two provider calls for a
 /// ask-then-answer provider, and the second request is exactly the transcript at that moment —

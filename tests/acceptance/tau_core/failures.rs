@@ -1,6 +1,6 @@
 //! Failure paths: a provider that cannot start, a provider that fails mid-round, and a store that
 //! refuses (R10, R15, R20).
-use crate::util::*;
+use super::util::*;
 
 /// R10: `Provider::complete` itself returning `Err` ends the turn with one
 /// `Err(CoreError::Provider)` carrying that error, makes no further provider call, and appends no

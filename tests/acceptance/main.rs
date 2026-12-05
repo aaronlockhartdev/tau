@@ -13,56 +13,58 @@
     reason = "test names end in the requirement id, e.g. `prompt_answers_R1`"
 )]
 
-// Issue #3, `tau-core` minimal. Fixtures first: every other file is a module of fakes over
-// `tau_core`'s public surface, which `crates/tau-core` now implements. The suite was written before
-// that landed, when the whole target failing to compile was the stage's expected state.
-mod util;
+// Each subsystem has its own directory, mirroring `.agents/memories/`, and declares its files in
+// that directory's `mod.rs`.
+mod tau_core;
 
-mod blocks;
-mod dispatch;
-mod failures;
-mod loop_control;
-mod ordering;
-mod poison;
-mod r16_compile;
-mod session;
-mod streams;
-mod threads;
-mod turns;
-
-/// Every `.rs` file beside this one must be declared above, or cargo silently skips it.
-/// Lives here rather than in a module file because an undeclared module file cannot
-/// report its own absence.
+/// Every `.rs` file in the tree must be declared by the `mod.rs` of the directory holding it — or,
+/// at the root, by this file — or cargo silently skips it. Lives here rather than in a module file
+/// because an undeclared module file cannot report its own absence.
 #[test]
 fn every_acceptance_file_is_declared() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/acceptance");
-    let src = std::fs::read_to_string(dir.join("main.rs")).expect("read main.rs");
-
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/acceptance");
     let mut missing = Vec::new();
-    // shortcut: one level deep only, matching how `mod <name>;` resolves. A nested
-    // module tree needs its own recursion here; upgrade if the tree ever grows one.
-    for entry in std::fs::read_dir(&dir).expect("read tests/acceptance") {
-        let path = entry.expect("read dir entry").path();
-        if path.extension().is_none_or(|e| e != "rs")
-            || path.file_name().is_some_and(|n| n == "main.rs")
-        {
-            continue;
-        }
-        let stem = path
-            .file_stem()
-            .expect("file stem")
+    check_declarations(&root, "main.rs", "", &mut missing);
+
+    assert!(
+        missing.is_empty(),
+        "each must be declared as `mod <name>;` in the `mod.rs` of its directory (`main.rs` at the \
+         root), or cargo will not compile them: {missing:?}",
+    );
+}
+
+/// Check `dir`'s `.rs` files against the declarations in `dir/<decl>`, then descend. `prefix` labels
+/// a miss with the path a reader can cd to. A subdirectory declares itself as `mod <name>;` in its
+/// own `mod.rs`, which is what makes cargo compile it at all; the same rule one level up is what
+/// makes `mod.rs` itself compile.
+fn check_declarations(dir: &std::path::Path, decl: &str, prefix: &str, missing: &mut Vec<String>) {
+    let src = std::fs::read_to_string(dir.join(decl))
+        .unwrap_or_else(|e| panic!("read {prefix}{decl}: {e}"));
+
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {prefix}: {e}")) {
+        let path = entry
+            .unwrap_or_else(|e| panic!("read entry under {prefix}: {e}"))
+            .path();
+        let name = path
+            .file_name()
+            .unwrap_or_else(|| panic!("file name under {prefix}"))
             .to_string_lossy()
             .into_owned();
+
+        if path.is_dir() {
+            check_declarations(&path, "mod.rs", &format!("{prefix}{name}/"), missing);
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "rs") || name == decl {
+            continue;
+        }
+
+        let stem = name.trim_end_matches(".rs");
         let declared = src
             .lines()
             .any(|l| l.trim().replace(" ", "") == format!("mod{stem};"));
         if !declared {
-            missing.push(stem);
+            missing.push(format!("{prefix}{stem}.rs"));
         }
     }
-
-    assert!(
-        missing.is_empty(),
-        "declared in tests/acceptance/main.rs as `mod <name>;`, or cargo will not compile them: {missing:?}",
-    );
 }

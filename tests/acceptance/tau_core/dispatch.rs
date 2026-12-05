@@ -1,6 +1,6 @@
 //! Tool dispatch: name matching, concurrency, ordering, and what comes back (R3, R4, R6, R7, R8,
 //! R13, R14, R26).
-use crate::util::*;
+use super::util::*;
 
 /// R3: two identical concurrency-witnessing tools in one round. Each appends `start` on its first
 /// poll, parks once with an immediate wake-up, then appends `end`. Dispatched together, the log is

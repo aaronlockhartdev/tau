@@ -13,7 +13,7 @@
 //! hands `Answer` over, and no observer can stand between a terminal push and what follows it. The
 //! first test reads the store at the yield; the second makes the append itself fail, which is the
 //! only way the second ordering can be caught even when the emission is terminal.
-use crate::util::*;
+use super::util::*;
 
 /// R1: a consumer that reads the store on the `Answer` item, in the poll cycle that handed the item
 /// over, already finds the answering message there — core appends first, so it cannot race the loop.

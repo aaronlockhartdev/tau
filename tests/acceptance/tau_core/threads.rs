@@ -1,7 +1,7 @@
 //! R22: a turn runs on whichever thread drives it. Two observables under one heading — thread
 //! identity across a whole turn, and the `Send + 'static` bound on the returned stream — so several
 //! tests, per the waiver named under the spec's Public surface.
-use crate::util::*;
+use super::util::*;
 
 /// R22: driving a turn with `futures::executor::block_on` runs the provider's `complete`, every poll
 /// of the stream it returned, and every poll of every `Tool::call` on the calling thread.

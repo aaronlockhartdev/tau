@@ -1,5 +1,5 @@
 //! R23: provider-reported blocks are stored and replayed untouched.
-use crate::util::*;
+use super::util::*;
 
 /// R23: a round whose `Completed` carries reasoning blocks is appended with them exactly as reported
 /// — same `text`, same `signature`, same `redacted`, same order — and the next `prompt` on that
