@@ -1,0 +1,50 @@
+[tools]
+uv = "0.11.28"
+python = "3.13.14"
+rumdl = "0.3.10"
+"aqua:rhysd/actionlint" = "1.7.7"
+"pipx:check-jsonschema" = "0.34.1"
+"aqua:jqlang/jq" = "1.8.2"
+
+[tasks.artifacts]
+description = "Lint Markdown and validate AASE artifacts"
+run = [
+  "rumdl check --no-cache --deny-config-warnings .",
+  "actionlint .github/workflows/verify.yml",
+  "check-jsonschema --check-metaschema docs/schemas/*.schema.json",
+  "check-jsonschema --schemafile docs/schemas/frontmatter.v1.schema.json docs/schemas/examples/frontmatter.valid.json",
+  "check-jsonschema --schemafile docs/schemas/finding.v1.schema.json docs/schemas/examples/finding.valid.json",
+  "check-jsonschema --schemafile docs/schemas/workflow-output.v1.schema.json docs/schemas/examples/workflow.valid.json",
+  "check-jsonschema --schemafile docs/schemas/run-manifest.v1.schema.json docs/schemas/examples/manifest.valid.json",
+  "for file in .aase/runs/*.json; do [ ! -e \"$file\" ] || check-jsonschema --schemafile docs/schemas/run-manifest.v1.schema.json \"$file\" || exit 1; done",
+  "for f in .aase/runs/*.json; do [ -e \"$f\" ] || continue; [ -z \"$(jq -r '.findings[].id' \"$f\" | sort | uniq -d)\" ] || exit 1; done",
+  "for f in .aase/runs/*.json; do [ -e \"$f\" ] || continue; for p in $(jq -r '.evidence_paths[]?' \"$f\"); do [ -s \"$p\" ] || exit 1; done; done",
+  "for f in .aase/runs/*.json; do [ -e \"$f\" ] || continue; for cp in $(jq -r '.baselines[] | .commit as $c | .paths[] | $c + \":\" + .' \"$f\"); do git cat-file -e \"$cp\" || exit 1; done; done",
+]
+
+[tasks.app-lint]
+description = "REQUIRED: replace with application lint checks"
+run = "python -c \"import sys; sys.exit('Configure app-lint in mise.toml')\""
+
+[tasks.app-build]
+description = "REQUIRED: replace with application build or type checks"
+run = "python -c \"import sys; sys.exit('Configure app-build in mise.toml')\""
+
+[tasks.app-acceptance]
+description = "REQUIRED: run and confirm all acceptance tests"
+run = "python -c \"import sys; sys.exit('Configure app-acceptance in mise.toml')\""
+
+[tasks.app-architecture]
+description = "REQUIRED: replace with application architecture checks"
+run = "python -c \"import sys; sys.exit('Configure app-architecture in mise.toml')\""
+
+[tasks.verify]
+description = "Run all mandatory checks"
+alias = "check"
+run = [
+  "mise run artifacts",
+  "mise run app-lint",
+  "mise run app-build",
+  "mise run app-acceptance",
+  "mise run app-architecture",
+]

@@ -1,0 +1,7 @@
+[global]
+flavor = "standard"
+extend-enable = ["MD051", "MD057", "MD071"]
+disable = ["MD013"]
+
+[MD051]
+anchor-style = "github"

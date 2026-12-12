@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AASE run manifest v1",
+  "type": "object",
+  "required": [
+    "run_id",
+    "task_id",
+    "worktree",
+    "scope",
+    "stage",
+    "start_commit",
+    "candidate_commit",
+    "baselines",
+    "attempts",
+    "decisions",
+    "findings",
+    "verification",
+    "outcome"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "worktree": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "scope": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "stage": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "start_commit": {
+      "type": "string",
+      "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "candidate_commit": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "baselines": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "commit",
+          "paths",
+          "scope",
+          "approver",
+          "approval_ref"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "approver": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "approval_ref": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "attempts": {
+      "type": "object",
+      "patternProperties": {
+        "^repair_rounds$": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "^mechanical_repairs$": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "^upstream_revisions$": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "^replacement_candidates$": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "question",
+          "options",
+          "recommendation",
+          "reason",
+          "blocking",
+          "affects",
+          "authority"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^DEC-[0-9]+$"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ]
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "recommendation": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "affects": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(REQ|INV|NFR|ARCH|DEC)-[0-9]+$"
+            }
+          },
+          "authority": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "disposition",
+          "remediation",
+          "reason",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "disposition": {
+            "enum": [
+              "confirmed",
+              "rejected",
+              "deferred",
+              "unresolved"
+            ]
+          },
+          "remediation": {
+            "enum": [
+              "not_required",
+              "pending",
+              "fixed_unverified",
+              "verified_closed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "command",
+          "result",
+          "revision"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "result": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+          }
+        }
+      }
+    },
+    "outcome": {
+      "enum": [
+        "in_progress",
+        "incomplete",
+        "needs_decision",
+        "escalated",
+        "cancelled",
+        "pr_ready",
+        "ci_passed",
+        "merged"
+      ]
+    },
+    "models": {
+      "type": "object"
+    },
+    "evidence_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "usage": {
+      "type": "object"
+    },
+    "curation": {
+      "type": "array"
+    },
+    "checklist": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\[[ x]\\] "
+      }
+    }
+  }
+}

@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AASE review workflow output v1",
+  "type": "object",
+  "required": [
+    "status",
+    "candidate_commit",
+    "candidate_root",
+    "baseline_refs",
+    "baseline_roots",
+    "original_review",
+    "rebuttals",
+    "critiques",
+    "findings",
+    "unresolved_findings",
+    "uncertainty",
+    "errors"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "complete",
+        "incomplete",
+        "needs_decision",
+        "escalated"
+      ]
+    },
+    "candidate_commit": {},
+    "candidate_root": {},
+    "baseline_refs": {},
+    "baseline_roots": {},
+    "original_review": {},
+    "rebuttals": {
+      "type": "array"
+    },
+    "critiques": {
+      "type": "array"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "claim",
+          "analysis"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "analysis": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "unresolved_findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "complete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidate_commit": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+          },
+          "candidate_root": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "baseline_refs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+            }
+          },
+          "baseline_roots": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "original_review": {
+            "type": "object",
+            "required": [
+              "narrative",
+              "findings",
+              "uncertainty"
+            ],
+            "properties": {
+              "narrative": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "claim",
+                    "analysis"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "claim": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "analysis": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              },
+              "uncertainty": {
+                "type": "string"
+              }
+            }
+          },
+          "rebuttals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "narrative",
+                "findings",
+                "uncertainty"
+              ],
+              "properties": {
+                "narrative": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "findings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "claim",
+                      "analysis"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "claim": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "analysis": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                },
+                "uncertainty": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "critiques": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "narrative",
+                "assessments",
+                "new_findings",
+                "needs_decision",
+                "material_disagreement",
+                "uncertainty"
+              ],
+              "properties": {
+                "narrative": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "assessments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "assessment",
+                      "rationale",
+                      "evidence"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "assessment": {
+                        "enum": [
+                          "confirmed",
+                          "partially_valid",
+                          "rejected",
+                          "unresolved"
+                        ]
+                      },
+                      "rationale": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "evidence": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "new_findings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "claim",
+                      "analysis"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "claim": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "analysis": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                },
+                "needs_decision": {
+                  "type": "boolean"
+                },
+                "material_disagreement": {
+                  "type": "boolean"
+                },
+                "uncertainty": {
+                  "type": "string"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "errors": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

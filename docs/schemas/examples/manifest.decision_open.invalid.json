@@ -1,0 +1,27 @@
+{
+  "run_id": "run-001",
+  "task_id": "task-001",
+  "worktree": "/tmp/app",
+  "scope": "Example task",
+  "stage": "intake",
+  "start_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "candidate_commit": null,
+  "baselines": {},
+  "attempts": {},
+  "decisions": [
+    {
+      "id": "DEC-001",
+      "status": "pending",
+      "question": "Which case mapping applies?",
+      "options": ["Casefold first", "Fold later"],
+      "recommendation": "Casefold first",
+      "reason": "Fewer surprising results.",
+      "blocking": true,
+      "affects": ["REQ-99X"],
+      "authority": "human"
+    }
+  ],
+  "findings": [],
+  "verification": [],
+  "outcome": "needs_decision"
+}

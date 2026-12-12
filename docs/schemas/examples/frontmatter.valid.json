@@ -1,0 +1,14 @@
+{
+  "id": "ARCH-012",
+  "status": "active",
+  "satisfies": [
+    "REQ-015",
+    "INV-008"
+  ],
+  "tracks": [
+    "src/persistence/**"
+  ],
+  "verification": [
+    "tests/architecture/test_persistence.py"
+  ]
+}

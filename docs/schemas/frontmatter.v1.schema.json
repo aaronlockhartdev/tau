@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AASE frontmatter v1",
+  "type": "object",
+  "required": [
+    "id",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^(REQ|INV|NFR|ARCH)-[0-9]+$"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "obsolete",
+        "superseded"
+      ]
+    },
+    "satisfies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(REQ|INV|NFR|ARCH)-[0-9]+$"
+      }
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(REQ|INV|NFR|ARCH)-[0-9]+$"
+      }
+    },
+    "historical": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(REQ|INV|NFR|ARCH)-[0-9]+$"
+      }
+    },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    }
+  }
+}

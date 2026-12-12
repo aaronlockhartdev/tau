@@ -1,0 +1,5 @@
+{
+  "id": "FIND-001",
+  "claim": "Concurrent debits can observe the same balance.",
+  "analysis": "Inspect the read and write under concurrent access."
+}

@@ -1,0 +1,23 @@
+{
+  "run_id": "run-001",
+  "task_id": "task-001",
+  "worktree": "/tmp/app",
+  "scope": "Example task",
+  "stage": "intake",
+  "start_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "candidate_commit": null,
+  "baselines": {},
+  "attempts": {},
+  "decisions": [],
+  "findings": [
+    {
+      "id": "F-001",
+      "disposition": "confrmed",
+      "remediation": "not_required",
+      "reason": "Reviewer claim reproduced.",
+      "evidence": "mise run app-acceptance exit 1"
+    }
+  ],
+  "verification": [],
+  "outcome": "in_progress"
+}

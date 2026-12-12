@@ -1,0 +1,30 @@
+{
+  "status": "approved",
+  "candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "candidate_root": "/tmp/app",
+  "baseline_refs": {},
+  "baseline_roots": {},
+  "original_review": {
+    "narrative": "No findings.",
+    "findings": [],
+    "uncertainty": ""
+  },
+  "rebuttals": [],
+  "critiques": [
+    {
+      "narrative": "Review assessed.",
+      "assessments": [],
+      "new_findings": [],
+      "needs_decision": false,
+      "material_disagreement": false,
+      "uncertainty": ""
+    }
+  ],
+  "findings": [],
+  "unresolved_findings": [],
+  "uncertainty": [
+    "",
+    ""
+  ],
+  "errors": []
+}

@@ -1,0 +1,15 @@
+{
+  "run_id": "run-001",
+  "task_id": "task-001",
+  "worktree": "/tmp/app",
+  "scope": "Example task",
+  "stage": "intake",
+  "start_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "candidate_commit": null,
+  "baselines": {},
+  "attempts": { "repair_rounds": 4 },
+  "decisions": [],
+  "findings": [],
+  "verification": [],
+  "outcome": "in_progress"
+}
